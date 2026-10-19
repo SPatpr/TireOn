@@ -2,7 +2,6 @@
 
 Szakdolgozati projekt (Sziládi Patrik, programtervező informatikus BSc).
 Expo / React Native mobilalkalmazás, Supabase (PostgreSQL) háttérrel.
-A TireOn_Fleet kódbázisból készült, a tématervhez szűkített funkciókörrel.
 
 ## Futtatás
 
@@ -14,10 +13,6 @@ npm run android           # Android emulátor
 npm run ios               # iOS szimulátor
 ```
 
-Ellenőrzés: `npm run lint`, `npx expo-doctor`.
-
-Build (EAS): először `eas init` (új EAS projekt), majd
-`eas build -p android --profile preview`.
 
 ## Funkciók
 
@@ -32,7 +27,6 @@ A tématerv funkciói:
 - Adatfeltöltési fegyelem kimutatás
 - Push értesítés meghibásodásról (vezetőnek) és elmaradt feltöltésről (sofőrnek)
 
-Kiegészítő funkciók:
 
 - Gumiraktár (szabad abroncsok, leszerelés raktárba)
 - Kerékforgatás
