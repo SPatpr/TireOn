@@ -1,0 +1,82 @@
+// =============================================================
+// Flotta-analitika (Statisztika képernyő) adat-rétege.
+//
+// A get_fleet_analytics() Postgres RPC-t hívja, amely az inspections
+// idősorból lineáris regresszióval kopás-predikciót, valamint a flotta
+// egészség-pontszámát és állapot-megoszlását számolja (roadmap #2).
+// Minden company_id-re szűrve, RLS-konform (SECURITY INVOKER RPC).
+//
+// A képernyő saját mockData-jával AZONOS alakra normalizáljuk a választ,
+// hogy a UI változtatás nélkül fogyaszthassa (dark triád színek).
+// =============================================================
+
+import { supabase } from "../lib/supabase";
+
+// Sötét kártya-/jelvényszínek + bright előtér-párok (AnalyticsScreen paletta)
+const BRONZE = "#42290a", BRONZE_BRIGHT = "#ffb648";
+const BURGUNDY = "#420a23", BURGUNDY_BRIGHT = "#ff5169";
+const OLIVE = "#23420a", OLIVE_BRIGHT = "#36e2c6";
+
+const STATUS_META = {
+  good: { label: "Megfelelő", dark: OLIVE, bright: OLIVE_BRIGHT, icon: "check-circle" },
+  warning: { label: "Korrigálandó", dark: BRONZE, bright: BRONZE_BRIGHT, icon: "alert" },
+  critical: { label: "Kritikus", dark: BURGUNDY, bright: BURGUNDY_BRIGHT, icon: "alert-octagon" },
+};
+
+// Pozíció-kód → magyar felirat (a blueprintekével egyező)
+const POSITION_LABELS = {
+  FL: "Bal első", FR: "Jobb első",
+  RL1: "Bal hátsó 1", RL2: "Bal hátsó 2",
+  RR1: "Jobb hátsó 1", RR2: "Jobb hátsó 2",
+};
+const posLabel = (p) => POSITION_LABELS[p] ?? p ?? "—";
+
+export async function getFleetAnalytics() {
+  const { data, error } = await supabase.rpc("get_fleet_analytics");
+  if (error) throw new Error(error.message || "Az analitika lekérése sikertelen.");
+
+  const sb = data?.status_breakdown ?? { good: 0, warning: 0, critical: 0, damaged: 0 };
+
+  const statusBreakdown = ["good", "warning", "critical"].map((key) => ({
+    key,
+    label: STATUS_META[key].label,
+    count: sb[key] ?? 0,
+    dark: STATUS_META[key].dark,
+    bright: STATUS_META[key].bright,
+    icon: STATUS_META[key].icon,
+  }));
+
+  const upcomingReplacements = (data?.upcoming_replacements ?? []).map((r) => ({
+    id: String(r.id),
+    plate: r.plate ?? "—",
+    position: posLabel(r.position),
+    treadMm: r.tread_mm != null ? Number(r.tread_mm) : null,
+    dueInKm: null, // km-alapú becsléshez odométer-idősor kell; egyelőre dátum
+    dueDate: r.due_date ?? null,
+    daysLeft: r.days_left ?? null,
+    urgency: r.urgency ?? "good",
+  }));
+
+  const frequentDamageSpots = (data?.frequent_damage_spots ?? []).map((d, i) => ({
+    id: `d${i}`,
+    position: posLabel(d.position),
+    count: d.count ?? 0,
+  }));
+
+  const urgentAlerts = (data?.urgent_alerts ?? []).map((a, i) => ({
+    id: `alert-${i}`,
+    title: a.title ?? "Riasztás",
+    plate: a.plate ?? "—",
+    vehicleId: a.vehicle_id ?? null,
+  }));
+
+  return {
+    fleetHealthScore: data?.fleet_health_score ?? 0,
+    totalTires: data?.total_tires ?? 0,
+    statusBreakdown,
+    urgentAlerts,
+    upcomingReplacements,
+    frequentDamageSpots,
+    damagedCount: sb.damaged ?? 0,
+  };
+}

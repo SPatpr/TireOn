@@ -1,0 +1,134 @@
+// =============================================================
+// Ütemezhető jelentések adat-rétege.
+//
+// Három dolgot fed le:
+//   1) elkészült jelentések listázása/olvasása (reports tábla, RLS)
+//   2) jelentés készítése kézzel (generate_report RPC)
+//   3) az ütemezés beállítása (report_schedules, csak tulajdonos)
+//      + a jelentés kiküldése e-mailben (send-report-email Edge Function)
+//
+// A jelentés TARTALMA szerveroldalon áll össze (build_report_payload),
+// itt csak megjelenítjük – így a mobil és a webes felület garantáltan
+// UGYANAZT a jelentést mutatja, és az e-mail is ebből készül.
+// =============================================================
+
+import { supabase } from "../lib/supabase";
+
+export const REPORT_CADENCES = [
+  { key: "daily", label: "Napi", desc: "Az előző napról" },
+  { key: "weekly", label: "Heti", desc: "Az előző (hétfőtől vasárnapig tartó) hétről" },
+  { key: "monthly", label: "Havi", desc: "Az előző naptári hónapról" },
+];
+
+export const cadenceLabel = (key) =>
+  REPORT_CADENCES.find((c) => c.key === key)?.label ?? "Időszaki";
+
+// Az Edge Functionből jövő magyar hibaüzenet kibontása. A supabase-js
+// csak egy általános szöveget ad ("non-2xx status code"), a valódi üzenet
+// a válasz-törzsben van.
+async function edgeErrorMessage(error, fallback) {
+  try {
+    const parsed = await error?.context?.json?.();
+    if (parsed?.error) return parsed.error;
+  } catch {
+    // a törzs nem JSON – marad a fallback
+  }
+  return error?.message || fallback;
+}
+
+// ── ELKÉSZÜLT JELENTÉSEK ────────────────────────────────────
+// A payload-ot szándékosan NEM hozzuk a listához (nagy lehet); a
+// részletes nézet külön kéri le.
+export async function listReports(limit = 30) {
+  const { data, error } = await supabase
+    .from("reports")
+    .select("id, cadence, period_from, period_to, source, generated_at, emailed_at, emailed_to")
+    .order("generated_at", { ascending: false })
+    .limit(limit);
+  if (error) throw new Error(error.message || "A jelentések lekérése sikertelen.");
+  return data ?? [];
+}
+
+export async function getReport(id) {
+  const { data, error } = await supabase
+    .from("reports")
+    .select("id, cadence, period_from, period_to, source, generated_at, emailed_at, emailed_to, payload")
+    .eq("id", id)
+    .single();
+  if (error) throw new Error(error.message || "A jelentés lekérése sikertelen.");
+  return data;
+}
+
+// ── JELENTÉS KÉSZÍTÉSE (kézi) ───────────────────────────────
+export async function generateReport(cadence = "weekly") {
+  const { data, error } = await supabase.rpc("generate_report", { p_cadence: cadence });
+  if (error) throw new Error(error.message || "A jelentés készítése sikertelen.");
+  return data; // az új jelentés id-ja
+}
+
+// ── E-MAIL KIKÜLDÉS ─────────────────────────────────────────
+// recipients: opcionális felülbírálás; üresen hagyva az ütemezésnél
+// beállított címzettek kapják meg.
+export async function emailReport(reportId, recipients = null) {
+  const { data, error } = await supabase.functions.invoke("send-report-email", {
+    body: { report_id: reportId, ...(recipients ? { recipients } : {}) },
+  });
+  if (error) {
+    throw new Error(await edgeErrorMessage(error, "Az e-mail küldés sikertelen."));
+  }
+  return data;
+}
+
+// ── ÜTEMEZÉS ────────────────────────────────────────────────
+export async function getReportSchedule() {
+  const { data, error } = await supabase
+    .from("report_schedules")
+    .select("company_id, cadence, enabled, email_recipients, last_run_at")
+    .maybeSingle();
+  if (error) throw new Error(error.message || "Az ütemezés lekérése sikertelen.");
+  return (
+    data ?? { cadence: "weekly", enabled: false, email_recipients: [], last_run_at: null }
+  );
+}
+
+// Mentés – az RLS engedi csak a tulajdonosnak. A company_id-t a profilból
+// vesszük, mert az upsertnek szüksége van rá (a policy is ezt ellenőrzi).
+export async function saveReportSchedule(patch) {
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+  if (authError || !user) throw new Error("Nem vagy bejelentkezve!");
+
+  const { data: profile, error: profileError } = await supabase
+    .from("profiles")
+    .select("company_id, role")
+    .eq("id", user.id)
+    .single();
+  if (profileError || !profile) throw new Error("Profil nem található!");
+  if (profile.role !== "owner")
+    throw new Error("Az ütemezést csak a tulajdonos módosíthatja!");
+
+  const { data, error } = await supabase
+    .from("report_schedules")
+    .upsert(
+      { company_id: profile.company_id, ...patch, updated_at: new Date().toISOString() },
+      { onConflict: "company_id" },
+    )
+    .select("company_id, cadence, enabled, email_recipients, last_run_at")
+    .single();
+  if (error) throw new Error(error.message || "Az ütemezés mentése sikertelen.");
+  return data;
+}
+
+// "a@b.hu, c@d.hu" → ["a@b.hu", "c@d.hu"] (duplikáció- és üres-szűréssel)
+export const parseRecipients = (text) => [
+  ...new Set(
+    String(text ?? "")
+      .split(/[,;\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean),
+  ),
+];
+
+export const isValidEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);

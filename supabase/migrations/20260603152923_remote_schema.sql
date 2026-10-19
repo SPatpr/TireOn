@@ -1,0 +1,15 @@
+-- =============================================================
+-- ALAPSÉMA – ÜRES FÁJL (nem hiba, hanem tény)
+--
+-- Ez a migráció a `supabase db pull` első futtatásakor keletkezett, de
+-- ÜRESEN maradt: a projekt kezdeti sémáját (enumok, törzstáblák, eredeti
+-- RLS-szabályok) a Supabase felületén / MCP-n keresztül hoztuk létre, nem
+-- migrációval, így az sosem került be a migrációs láncba.
+--
+-- A séma teljes, aktuális állapota ehelyett itt van dokumentálva:
+--     supabase/schema/schema_snapshot.sql
+--
+-- A fájlt SZÁNDÉKOSAN nem töltöttük fel utólag a sémával: a benne lévő
+-- táblák már tartalmaznák a KÉSŐBBI migrációk módosításait is, így egy
+-- tiszta adatbázison a lánc önmagával ütközne.
+-- =============================================================
