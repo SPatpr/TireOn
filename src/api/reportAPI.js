@@ -49,6 +49,31 @@ export async function listReports(limit = 30) {
   return data ?? [];
 }
 
+export async function countReports() {
+  const { count, error } = await supabase
+    .from("reports")
+    .select("id", { count: "exact", head: true });
+  if (error) throw new Error(error.message || "A jelentések lekérése sikertelen.");
+  return count ?? 0;
+}
+
+// Az összes jelentés lapozva, mert a szerver korlátozza az egy lekérésben kapott sorok számát.
+export async function listAllReports() {
+  const PAGE_SIZE = 500;
+  const all = [];
+  for (;;) {
+    const { data, error } = await supabase
+      .from("reports")
+      .select("id, cadence, period_from, period_to, source, generated_at, emailed_at, emailed_to")
+      .order("generated_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(all.length, all.length + PAGE_SIZE - 1);
+    if (error) throw new Error(error.message || "A jelentések lekérése sikertelen.");
+    all.push(...(data ?? []));
+    if (!data || data.length < PAGE_SIZE) return all;
+  }
+}
+
 export async function getReport(id) {
   const { data, error } = await supabase
     .from("reports")

@@ -32,6 +32,7 @@ import ComplianceScreen from "../screens/ComplianceScreen";
 import EmployeesScreen from "../screens/EmployeesScreen";
 import NewInspectionScreen from "../screens/NewInspectionScreen";
 import OwnerSettingsScreen from "../screens/OwnerSettingsScreen";
+import AllReportsScreen from "../screens/AllReportsScreen";
 import ReportDetailScreen from "../screens/ReportDetailScreen";
 import ReportsScreen from "../screens/ReportsScreen";
 import SignInScreen from "../screens/SigninScreen";
@@ -163,6 +164,11 @@ const App = () => {
               <Stack.Screen
                 name="Reports"
                 component={ReportsScreen}
+                options={{ headerShown: false }}
+              />
+              <Stack.Screen
+                name="AllReports"
+                component={AllReportsScreen}
                 options={{ headerShown: false }}
               />
               <Stack.Screen

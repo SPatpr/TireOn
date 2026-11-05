@@ -31,7 +31,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { getProfile } from "../api/profileApi";
 import {
   REPORT_CADENCES,
-  cadenceLabel,
+  countReports,
   generateReport,
   getReportSchedule,
   isValidEmail,
@@ -39,20 +39,14 @@ import {
   parseRecipients,
   saveReportSchedule,
 } from "../api/reportAPI";
+import ReportListItem from "../components/ReportListItem";
 import { useToast } from "../components/ToastProvider";
 import { isManagerLevel } from "../lib/permissions";
 import { friendlyMessage } from "../lib/errorMessages";
 
 const DARK = "#0A2342";
 const ACCENT = "#39e6ff";
-
-const fmtDate = (value) => {
-  if (!value) return "—";
-  const d = new Date(value);
-  return Number.isNaN(d.getTime())
-    ? "—"
-    : d.toLocaleDateString("hu-HU", { year: "numeric", month: "2-digit", day: "2-digit" });
-};
+const RECENT_REPORTS_LIMIT = 5;
 
 const fmtDateTime = (value) => {
   if (!value) return "—";
@@ -93,6 +87,7 @@ const ReportsScreen = ({ navigation }) => {
 
   const [role, setRole] = useState(null);
   const [reports, setReports] = useState([]);
+  const [reportCount, setReportCount] = useState(0);
   const [schedule, setSchedule] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -118,8 +113,13 @@ const ReportsScreen = ({ navigation }) => {
         return;
       }
 
-      const [list, sched] = await Promise.all([listReports(), getReportSchedule()]);
+      const [list, count, sched] = await Promise.all([
+        listReports(RECENT_REPORTS_LIMIT),
+        countReports(),
+        getReportSchedule(),
+      ]);
       setReports(list);
+      setReportCount(count);
       setSchedule(sched);
       setSchedCadence(sched?.cadence ?? "weekly");
       setSchedEnabled(!!sched?.enabled);
@@ -144,8 +144,9 @@ const ReportsScreen = ({ navigation }) => {
     try {
       const id = await generateReport(manualCadence);
       toast.success("A jelentés elkészült.");
-      const list = await listReports();
+      const list = await listReports(RECENT_REPORTS_LIMIT);
       setReports(list);
+      setReportCount((count) => count + 1);
       navigation?.navigate("ReportDetail", { reportId: id });
     } catch (err) {
       toast.error(friendlyMessage(err, "report.create"));
@@ -318,9 +319,22 @@ const ReportsScreen = ({ navigation }) => {
           ) : null}
 
           {/* ── ELKÉSZÜLT JELENTÉSEK ── */}
-          <Text style={styles.sectionTitle}>
-            Elkészült jelentések {reports.length ? `(${reports.length})` : ""}
-          </Text>
+          <View style={styles.sectionHeader}>
+            <Text style={[styles.sectionTitle, styles.sectionHeaderTitle]}>
+              Elkészült jelentések
+            </Text>
+            {reportCount > 0 && (
+              <TouchableOpacity
+                style={styles.allReportsBtn}
+                onPress={() => navigation?.navigate("AllReports")}
+                hitSlop={8}
+                activeOpacity={0.7}
+              >
+                <Text style={styles.allReportsBtnText}>Összes jelentés ({reportCount})</Text>
+                <MaterialCommunityIcons name="chevron-right" size={16} color={ACCENT} />
+              </TouchableOpacity>
+            )}
+          </View>
 
           {reports.length === 0 ? (
             <View style={styles.emptyCard}>
@@ -331,46 +345,11 @@ const ReportsScreen = ({ navigation }) => {
             </View>
           ) : (
             reports.map((r) => (
-              <TouchableOpacity
+              <ReportListItem
                 key={r.id}
-                style={styles.reportCard}
-                activeOpacity={0.85}
+                report={r}
                 onPress={() => navigation?.navigate("ReportDetail", { reportId: r.id })}
-              >
-                <View style={styles.reportIcon}>
-                  <MaterialCommunityIcons
-                    name={r.source === "scheduled" ? "calendar-clock" : "file-document-outline"}
-                    size={22}
-                    color={DARK}
-                  />
-                </View>
-
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.reportTitle}>
-                    {cadenceLabel(r.cadence)} jelentés
-                    {r.source === "scheduled" ? " · automatikus" : ""}
-                  </Text>
-                  <Text style={styles.reportPeriod}>
-                    {fmtDate(r.period_from)} – {fmtDate(r.period_to)}
-                  </Text>
-                  <View style={styles.reportMetaRow}>
-                    <MaterialCommunityIcons
-                      name={r.emailed_at ? "email-check-outline" : "email-off-outline"}
-                      size={13}
-                      color={r.emailed_at ? "#0f766e" : "#94a3b8"}
-                    />
-                    <Text
-                      style={[styles.reportMeta, r.emailed_at && { color: "#0f766e" }]}
-                    >
-                      {r.emailed_at
-                        ? `Elküldve ${fmtDate(r.emailed_at)}`
-                        : "Még nem lett elküldve"}
-                    </Text>
-                  </View>
-                </View>
-
-                <MaterialCommunityIcons name="chevron-right" size={24} color="#94a3b8" />
-              </TouchableOpacity>
+              />
             ))
           )}
 
@@ -501,34 +480,17 @@ const styles = StyleSheet.create({
     marginLeft: 4,
   },
 
-  reportCard: {
+  sectionHeader: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 13,
-    backgroundColor: "#ffffff",
-    borderRadius: 18,
-    padding: 14,
+    justifyContent: "space-between",
+    gap: 12,
+    marginTop: 6,
     marginBottom: 10,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
   },
-  reportIcon: {
-    width: 46,
-    height: 46,
-    borderRadius: 13,
-    backgroundColor: "#f1f5f9",
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1,
-    borderColor: "#e2e8f0",
-  },
-  reportTitle: { fontSize: 15, fontWeight: "800", color: "#0A2342" },
-  reportPeriod: { fontSize: 12.5, color: "#64748b", marginTop: 2 },
-  reportMetaRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 5 },
-  reportMeta: { fontSize: 11.5, color: "#94a3b8" },
+  sectionHeaderTitle: { flexShrink: 1, marginTop: 0, marginBottom: 0 },
+  allReportsBtn: { flexDirection: "row", alignItems: "center", gap: 2 },
+  allReportsBtnText: { color: ACCENT, fontSize: 12.5, fontWeight: "700" },
 
   emptyCard: {
     backgroundColor: "#ffffff",
