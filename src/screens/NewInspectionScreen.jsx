@@ -22,7 +22,6 @@ import {
   Alert,
   Animated,
   Keyboard,
-  KeyboardAvoidingView,
   Platform,
   ScrollView,
   StyleSheet,
@@ -32,26 +31,33 @@ import {
   TouchableWithoutFeedback,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { useKeyboardHeight } from "../lib/useKeyboardHeight";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getMountedPositions, saveInspection } from "../api/inspectionAPI";
 import { useToast } from "../components/ToastProvider";
 import { hapticError, hapticSuccess, hapticTap, hapticWarning } from "../lib/haptics";
 import { enqueueInspection } from "../lib/offlineQueue";
-import { DEFAULT_TIRE_LIMITS, validateTireValues } from "../lib/tireLimits";
+import { uuidv4 } from "../lib/uuid";
+import { DEFAULT_TIRE_LIMITS, criticalFlags, validateTireValues } from "../lib/tireLimits";
+import { getStatsLayout } from "../components/stats/statsLayout";
+import WheelPositionMap from "../components/WheelPositionMap";
+import { buildWheelSequence } from "../lib/wheelSequence";
+import { getThresholds } from "../constants/tireConfig";
+import { formatNumber } from "../lib/format";
 import { useNetworkStatus } from "../lib/useNetworkStatus";
 import { getTrailerLayout } from "./tires/components/TrailerBlueprint";
 import { LABELS as TRUCK_LABELS } from "./tires/components/TruckBlueprint";
-import { friendlyMessage } from "../lib/errorMessages";
-
-// Hálózati hiba felismerése (offline/timeout) → ilyenkor sorba tesszük.
-const isNetworkError = (e) =>
-  /network|fetch|timeout|connection|failed to/i.test(String(e?.message ?? ""));
+import { LABELS as CAR_LABELS } from "./tires/components/CarBlueprint";
+import { friendlyMessage, isNetworkError } from "../lib/errorMessages";
+import { STATUS_TRIAD } from "../theme/status";
 
 const NAVY = "#0A2342";
-const ACCENT = "#39e6ff";
+const ACCENT = "#5BD3EA"; // a kerékjelölő cián akcentje (progress, lépésszám, CTA)
+const TRACK = "#22365C";
+const CTA_TEXT = "#0E1A33";
 const CRIT = "#ef4444";
+const CRIT_TEXT = STATUS_TRIAD.critical.solid; // fehér kártyán olvasható piros
 
 // Pulzáló kerék-fókusz (a soron lévő kereket jelzi)
 const PulsingWheel = () => {
@@ -73,8 +79,6 @@ const PulsingWheel = () => {
   );
 };
 
-const DRAFT_KEY = (vid) => `inspection.draft.${vid}`;
-
 const NewInspectionScreen = ({ navigation, route }) => {
   const { t } = useTranslation();
   const toast = useToast();
@@ -95,10 +99,18 @@ const NewInspectionScreen = ({ navigation, route }) => {
   // Pozíció-feliratok + kanonikus sorrend a járműtípusból (blueprint tükre)
   const labels = useMemo(() => {
     const isTrailer = (vehicleType ?? "").startsWith("trailer");
-    return isTrailer ? getTrailerLayout(axleConfig ?? axleCount, twinWheels).labels : TRUCK_LABELS;
+    if (isTrailer) return getTrailerLayout(axleConfig ?? axleCount, twinWheels).labels;
+    return vehicleType === "car" ? CAR_LABELS : TRUCK_LABELS;
   }, [vehicleType, axleCount, twinWheels, axleConfig]);
 
-  const [targets, setTargets] = useState([]); // [{ position, label }]
+  // Kerékjelölő: tengelyek/kerekek a járműből + körbejárási lépéssorrend
+  const wheelLayout = useMemo(
+    () => getStatsLayout({ type: vehicleType, axle_config: axleConfig, axle_count: axleCount, twin_wheels: twinWheels }),
+    [vehicleType, axleConfig, axleCount, twinWheels]
+  );
+  const wheelSequence = useMemo(() => buildWheelSequence(wheelLayout), [wheelLayout]);
+
+  const [targets, setTargets] = useState([]); // [{ position, label, axleLabel }]
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
 
@@ -109,50 +121,16 @@ const NewInspectionScreen = ({ navigation, route }) => {
   const [measurements, setMeasurements] = useState({}); // { position: { bar, mm } }
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
-  const [draftLoaded, setDraftLoaded] = useState(false);
   const leavingRef = useRef(false); // true, ha szándékosan lépünk ki (mentés után)
-
-  // ── DRAFT: megszakítás-tűrés ──
-  // A beírt mérések + odométer a készüléken maradnak, így egy bejövő hívás /
-  // véletlen kilépés / app háttérbe NEM veszít adatot – a folyamat folytatható.
-  const clearDraft = async () => {
-    try { await AsyncStorage.removeItem(DRAFT_KEY(vehicleId)); } catch {}
-  };
-
-  // Betöltés induláskor (egyszer)
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        const raw = await AsyncStorage.getItem(DRAFT_KEY(vehicleId));
-        if (active && raw) {
-          const d = JSON.parse(raw);
-          if (d.measurements && Object.keys(d.measurements).length > 0) {
-            setMeasurements(d.measurements);
-            if (!skipOdometer && d.odometer) setOdometer(String(d.odometer));
-            toast.info("Folytatható félbehagyott mérés visszatöltve");
-          }
-        }
-      } catch {}
-      finally { if (active) setDraftLoaded(true); }
-    })();
-    return () => { active = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vehicleId]);
-
-  // Folyamatos mentés (csak a draft betöltése UTÁN, hogy ne írjuk felül üressel)
-  useEffect(() => {
-    if (!draftLoaded) return;
-    const hasData = odometer || Object.keys(measurements).length > 0;
-    if (!hasData) return;
-    AsyncStorage.setItem(
-      DRAFT_KEY(vehicleId),
-      JSON.stringify({ odometer, measurements, savedAt: Date.now() })
-    ).catch(() => {});
-  }, [odometer, measurements, draftLoaded, vehicleId]);
+  // A mérés azonosítója és rögzítési ideje – az első Mentés-nél jön létre, és
+  // minden újrapróbálás (képernyőn vagy az offline sorból) ugyanazt küldi,
+  // így a szerver egyszer rögzíti akkor is, ha egy válasz elveszett (FIX-88).
+  // Csak az azonosító és az időpont, mért értéket nem tárolunk vele.
+  const submissionRef = useRef(null);
 
   // KILÉPÉS-VÉDELEM: ha van beírt adat és a felhasználó ki akar lépni
-  // (vissza/gesztus), megerősítést kérünk (az adat a drafttal megmarad).
+  // (vissza/gesztus), megerősítést kérünk. A be nem küldött értékeket SZÁNDÉKOSAN
+  // nem tároljuk a készüléken (közös eszközön más ne láthassa) – kilépéskor elvesznek.
   useEffect(() => {
     const unsub = navigation.addListener("beforeRemove", (e) => {
       const hasData =
@@ -180,13 +158,16 @@ const NewInspectionScreen = ({ navigation, route }) => {
         const mounted = await getMountedPositions(vehicleId);
         if (!active) return;
         const mountedSet = new Set(mounted);
-        // Kanonikus sorrend a blueprint szerint, majd a maradék (ha van)
-        const ordered = Object.keys(labels).filter((p) => mountedSet.has(p));
-        const extras = mounted.filter((p) => !(p in labels));
-        const list = [...ordered, ...extras].map((p) => ({
-          position: p,
-          label: labels[p] ?? p,
-        }));
+        // Körbejárási sorrend (bal első → jobb első → jobb oldal hátra →
+        // bal oldal előre), majd a rajzon nem szereplő maradék (ha van)
+        const known = new Set(wheelSequence.map((st) => st.id));
+        const ordered = wheelSequence
+          .filter((st) => mountedSet.has(st.id))
+          .map((st) => ({ position: st.id, label: st.label, axleLabel: st.axleLabel }));
+        const extras = mounted
+          .filter((p) => !known.has(p))
+          .map((p) => ({ position: p, label: labels[p] ?? p, axleLabel: "" }));
+        const list = [...ordered, ...extras];
         setTargets(list);
       } catch (e) {
         if (active) setLoadError(e.message ?? t("inspection.loadError"));
@@ -195,7 +176,7 @@ const NewInspectionScreen = ({ navigation, route }) => {
       }
     })();
     return () => { active = false; };
-  }, [vehicleId, labels, t]);
+  }, [vehicleId, labels, wheelSequence, t]);
 
   const totalSteps = targets.length + 2; // odométer + kerekek + összegzés
   // A kijelzett számláló/folyamat kihagyja az odométer-lépést, ha átugrottuk
@@ -203,9 +184,63 @@ const NewInspectionScreen = ({ navigation, route }) => {
   const shownCurrent = step + 1 - stepOffset;
   const shownTotal = totalSteps - stepOffset;
   const progress = shownCurrent / shownTotal;
+  const insets = useSafeAreaInsets();
+
+  // BILLENTYŰZET: a tartalmat + az alsó gombsávot mindkét platformon saját
+  // magunk emeljük a billentyűzet magasságával (iOS-en a KeyboardAvoidingView
+  // nem emelte meg a sávot; Androidon az edge-to-edge miatt a rendszer nem
+  // méretezi át az ablakot – FIX-69). A szám-billentyűzeten nincs „Kész" gomb,
+  // ezért a CTA-nak a billentyűzet fölött kell maradnia.
+  const scrollRef = useRef(null);
+  const keyboardHeight = useKeyboardHeight();
+  const keyboardOpen = keyboardHeight > 0;
+  useEffect(() => {
+    // A beviteli kártya a tartalom alján van → megjelenés után odagörgetünk
+    const didShow = Keyboard.addListener("keyboardDidShow", () => scrollRef.current?.scrollToEnd?.({ animated: true }));
+    return () => didShow.remove();
+  }, []);
+
+  // Animált folyamatjelző (scaleX a bal szélről – natív driverrel)
+  const [progressAnim] = useState(() => new Animated.Value(progress));
+  useEffect(() => {
+    Animated.timing(progressAnim, { toValue: progress, duration: 280, useNativeDriver: true }).start();
+  }, [progress, progressAnim]);
 
   const wheelIndex = step - 1; // a kerék-lépések 1-alapúak
   const currentTarget = wheelIndex >= 0 && wheelIndex < targets.length ? targets[wheelIndex] : null;
+
+  const isLastWheel = wheelIndex === targets.length - 1;
+  const hasValue = (position) =>
+    [measurements[position]?.bar, measurements[position]?.mm].some((v) => String(v ?? "").trim());
+
+  // Kritikus értékek jelzése. Gépelés közben ("1" a "12" előtt) nem villogunk:
+  // a kerék-lépésen csak fél másodperc szünet után értékelünk.
+  const currentPosition = currentTarget?.position;
+  const currentValues = measurements[currentPosition];
+  const [settled, setSettled] = useState(null); // { position, values }
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled({ position: currentPosition, values: currentValues }), 500);
+    return () => clearTimeout(timer);
+  }, [currentPosition, currentValues]);
+  const critical =
+    settled?.position === currentPosition ? criticalFlags(settled?.values, vehicleType) : criticalFlags();
+  // Ha nyitott billentyűzetnél megjelenik a kritikus-érték doboz, görgessünk oda,
+  // különben a billentyűzet fölötti szűk sávban félig takarva maradna.
+  useEffect(() => {
+    if (critical.bar || critical.mm) scrollRef.current?.scrollToEnd?.({ animated: true });
+  }, [critical.bar, critical.mm]);
+  const criticalCount = targets.filter((tg) => criticalFlags(measurements[tg.position], vehicleType).any).length;
+  const limitOf = (metric) => getThresholds(vehicleType, metric)[0];
+  const criticalNote = (metric, unit) => (
+    <View style={styles.criticalNote} accessibilityLiveRegion="polite">
+      <MaterialCommunityIcons name="alert" size={15} color={CRIT_TEXT} />
+      <Text style={styles.criticalNoteText}>
+        {t(`inspection.wheel.critical.${metric}`, {
+          limit: `${formatNumber(limitOf(metric), Number.isInteger(limitOf(metric)) ? 0 : 1)} ${unit}`,
+        })}
+      </Text>
+    </View>
+  );
 
   const setField = (position, field, value) => {
     setMeasurements((prev) => ({
@@ -233,16 +268,6 @@ const NewInspectionScreen = ({ navigation, route }) => {
     hapticTap();
   };
 
-  // +/- léptető (billentyűzet nélküli finomhangolás)
-  const stepField = (field, delta) => {
-    if (!currentTarget) return;
-    const raw = String(measurements[currentTarget.position]?.[field] ?? "").replace(",", ".");
-    const cur = parseFloat(raw) || 0;
-    const next = Math.max(0, Math.round((cur + delta) * 10) / 10);
-    setField(currentTarget.position, field, String(next));
-    hapticTap();
-  };
-
   // --- Lépés-validáció ---
   const validateOdometer = () => {
     const n = parseInt(String(odometer).trim(), 10);
@@ -257,7 +282,7 @@ const NewInspectionScreen = ({ navigation, route }) => {
     // A spec szerint az érték szigorúan NAGYOBB kell legyen a tároltnál
     // (kisebb VAGY egyenlő → tiltás), különben nincs megtett km.
     if (prevKm != null && n <= prevKm) {
-      setErrors({ odometer: t("inspection.odometer.mustBeGreater", { km: prevKm.toLocaleString() }) });
+      setErrors({ odometer: t("inspection.odometer.mustBeGreater", { km: formatNumber(prevKm) }) });
       return false;
     }
     setErrors({});
@@ -298,6 +323,18 @@ const NewInspectionScreen = ({ navigation, route }) => {
     setStep((s) => Math.min(s + 1, totalSteps - 1));
   };
 
+  // Koppintás a rajzon egy kerékre → oda ugrunk. Ha a mostani kerékbe már
+  // írtak, előbb azt ellenőrizzük (ne maradjon hibás érték mögöttünk).
+  const jumpToWheel = (code) => {
+    const idx = targets.findIndex((tg) => tg.position === code);
+    if (idx < 0 || idx === wheelIndex) return;
+    Keyboard.dismiss();
+    if (currentTarget && hasValue(currentTarget.position) && !validateWheel()) { hapticError(); return; }
+    hapticTap();
+    setErrors({});
+    setStep(idx + 1);
+  };
+
   const goBack = () => {
     Keyboard.dismiss();
     setErrors({});
@@ -316,34 +353,45 @@ const NewInspectionScreen = ({ navigation, route }) => {
       bar: measurements[tg.position]?.bar ?? "",
       mm: measurements[tg.position]?.mm ?? "",
     }));
-    const finish = () => { leavingRef.current = true; clearDraft(); navigation?.goBack(); };
+    const finish = () => { leavingRef.current = true; navigation?.goBack(); };
+    submissionRef.current ??= { clientId: uuidv4(), measuredAt: new Date().toISOString() };
+    const submission = submissionRef.current;
+
+    // Sorba tétel: sikert CSAK akkor jelzünk, ha tényleg a készüléken van.
+    // Ha nem sikerült, a képernyőn maradunk, az értékekkel együtt.
+    const queueLocally = async (message) => {
+      try {
+        await enqueueInspection({ vehicleId, plateNumber, odometer, measurements: payload, ...submission });
+      } catch {
+        hapticError();
+        toast.error(t("inspection.saveLocalFailed"));
+        setSaving(false);
+        return;
+      }
+      hapticWarning();
+      toast.warning(message);
+      setSaving(false);
+      finish();
+    };
 
     // OFFLINE → meg sem próbáljuk, egyből a készülékre mentjük (nincs adatvesztés)
     if (!online) {
-      await enqueueInspection({ vehicleId, odometer, measurements: payload });
-      hapticWarning();
-      toast.warning("Nincs internet – a mérés a készüléken mentve, szinkron később");
-      setSaving(false);
-      finish();
+      await queueLocally(t("inspection.queuedOffline"));
       return;
     }
 
     try {
-      const res = await saveInspection(vehicleId, odometer, payload);
+      const res = await saveInspection(vehicleId, odometer, payload, submission);
       hapticSuccess(); // tapintható siker – nem-blokkoló Toasttal
       toast.success(
-        t("inspection.savedBody", { count: res?.saved ?? 0, km: Number(odometer).toLocaleString() })
+        t("inspection.savedBody", { count: res?.saved ?? 0, km: formatNumber(Number(odometer)) })
       );
       setSaving(false);
       finish();
     } catch (e) {
       if (isNetworkError(e)) {
         // Hálózati hiba → sorba tesszük, később szinkron (nincs adatvesztés)
-        await enqueueInspection({ vehicleId, odometer, measurements: payload });
-        hapticWarning();
-        toast.warning("Kapcsolati hiba – a mérés mentve, szinkron később");
-        setSaving(false);
-        finish();
+        await queueLocally(t("inspection.queuedNetErr"));
       } else {
         // Valódi szerver-elutasítás → NEM tesszük sorba (nem ismételgetjük);
         // a képernyőn maradunk, hogy a felhasználó javíthasson.
@@ -388,12 +436,19 @@ const NewInspectionScreen = ({ navigation, route }) => {
     <SafeAreaView style={styles.container} edges={["top"]}>
       {/* FEJLÉC */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={goBack} style={styles.backBtn} hitSlop={10}>
+        <TouchableOpacity
+          onPress={goBack}
+          style={styles.backBtn}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={t("common.back")}
+        >
           <MaterialCommunityIcons name="chevron-left" size={30} color="#fff" />
         </TouchableOpacity>
         <View style={{ flex: 1 }}>
           <Text style={styles.headerTitle}>{t("inspection.title")}</Text>
-          <Text style={styles.headerSub}>{model || plateNumber}</Text>
+          {/* A rendszám azonosítja a járművet (user kérése 2026-11-28); modell csak ha nincs rendszám */}
+          <Text style={styles.headerSub}>{route?.params?.plateNumber || model || plateNumber}</Text>
         </View>
         <Text style={styles.stepCounter}>
           {shownCurrent}<Text style={styles.stepCounterTotal}> / {shownTotal}</Text>
@@ -402,17 +457,17 @@ const NewInspectionScreen = ({ navigation, route }) => {
 
       {/* FOLYAMATJELZŐ */}
       <View style={styles.progressTrack}>
-        <View style={[styles.progressFill, { width: `${Math.round(progress * 100)}%` }]} />
+        <Animated.View style={[styles.progressFill, { transform: [{ scaleX: progressAnim }] }]} />
       </View>
 
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-      >
+      <View style={{ flex: 1, paddingBottom: keyboardHeight }}>
         <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
           <ScrollView
+            ref={scrollRef}
             contentContainerStyle={styles.scroll}
             keyboardShouldPersistTaps="handled"
+            // iOS: görgetni lehet nyitott billentyűzettel is, lehúzva a billentyűzetbe zár
+            keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
             showsVerticalScrollIndicator={false}
           >
             {/* ── 0. LÉPÉS: KILOMÉTERÓRA ── */}
@@ -442,7 +497,7 @@ const NewInspectionScreen = ({ navigation, route }) => {
                     <Text style={styles.errorText}>{errors.odometer}</Text>
                   ) : prevKm != null ? (
                     <Text style={styles.subtleHint}>
-                      {t("inspection.odometer.lastKnown", { km: prevKm.toLocaleString() })}
+                      {t("inspection.odometer.lastKnown", { km: formatNumber(prevKm) })}
                     </Text>
                   ) : null}
                 </View>
@@ -452,87 +507,79 @@ const NewInspectionScreen = ({ navigation, route }) => {
             {/* ── KERÉK-LÉPÉSEK (vak bevitel) ── */}
             {currentTarget && (
               <View style={styles.stepBlock}>
-                {/* Kerék-pontok sora */}
-                <View style={styles.dotsRow}>
-                  {targets.map((t, i) => (
-                    <View
-                      key={t.position}
-                      style={[
-                        styles.dot,
-                        i === wheelIndex && styles.dotActive,
-                        i < wheelIndex && styles.dotDone,
-                      ]}
-                    />
-                  ))}
-                </View>
+                {currentTarget.position in wheelLayout.labels ? (
+                  <WheelPositionMap
+                    layout={wheelLayout}
+                    currentId={currentTarget.position}
+                    statusById={Object.fromEntries(
+                      targets.map((tg) => [tg.position, hasValue(tg.position) ? "done" : "todo"])
+                    )}
+                    label={currentTarget.label}
+                    onWheelPress={jumpToWheel}
+                  />
+                ) : (
+                  <PulsingWheel />
+                )}
 
-                <PulsingWheel />
-
-                <Text style={styles.nextLabel}>{t("inspection.wheel.next")}</Text>
-                <Text style={styles.stepTitle}>{currentTarget.label}</Text>
-                <Text style={styles.stepHint}>{t("inspection.wheel.instruction")}</Text>
+                {currentTarget.axleLabel ? (
+                  <Text style={styles.axleLabel}>{currentTarget.axleLabel}</Text>
+                ) : null}
+                <Text style={styles.wheelTitle} accessibilityRole="header">{currentTarget.label}</Text>
 
                 <View style={styles.inputCard}>
                   {/* Gyorsgomb: az előző kerék értékeinek másolása */}
                   {prevWheelHasData ? (
                     <TouchableOpacity style={styles.copyChip} onPress={copyPrevWheel} activeOpacity={0.8}>
                       <MaterialCommunityIcons name="content-copy" size={15} color={NAVY} />
-                      <Text style={styles.copyChipText}>Előző kerék értékei</Text>
+                      <Text style={styles.copyChipText}>{t("inspection.copyPrev")}</Text>
                     </TouchableOpacity>
                   ) : null}
 
-                  <Text style={styles.inputLabel}>{t("inspection.wheel.pressure")}</Text>
-                  <View style={styles.stepperRow}>
-                    <TouchableOpacity style={styles.stepBtn} onPress={() => stepField("bar", -0.1)} hitSlop={8}>
-                      <MaterialCommunityIcons name="minus" size={22} color={NAVY} />
-                    </TouchableOpacity>
-                    <View style={[styles.inputRow, styles.inputRowFlex, errors.bar && styles.inputRowError]}>
-                      <TextInput
-                        // key: pozíciónként új mező → sosem villan be az előző kerék értéke
-                        key={`bar-${currentTarget.position}`}
-                        value={measurements[currentTarget.position]?.bar ?? ""}
-                        onChangeText={(v) => setField(currentTarget.position, "bar", v)}
-                        style={styles.inputCentered}
-                        keyboardType="decimal-pad"
-                        placeholder={t("inspection.wheel.pressurePlaceholder")}
-                        placeholderTextColor="#94a3b8"
-                        textAlign="center"
-                      />
-                      <Text style={styles.unit}>bar</Text>
+                  <View style={styles.inputCols}>
+                    {/* PROFILMÉLYSÉG */}
+                    <View style={styles.inputCol}>
+                      <Text style={styles.colLabel} nativeID="label-tread">{t("inspection.wheel.tread")}</Text>
+                      <View style={[styles.valueBox, errors.mm && styles.inputRowError]}>
+                        <TextInput
+                          // key: pozíciónként új mező → sosem villan be az előző kerék értéke
+                          key={`mm-${currentTarget.position}`}
+                          value={measurements[currentTarget.position]?.mm ?? ""}
+                          onChangeText={(v) => setField(currentTarget.position, "mm", v)}
+                          style={styles.valueInput}
+                          keyboardType="decimal-pad"
+                          placeholder={t("inspection.wheel.treadPlaceholder")}
+                          placeholderTextColor="#94a3b8"
+                          accessibilityLabel={`${t("inspection.wheel.tread")} (mm)`}
+                          accessibilityLabelledBy="label-tread"
+                        />
+                        <Text style={styles.valueUnit}>mm</Text>
+                      </View>
+                      {errors.mm ? <Text style={styles.errorText}>{errors.mm}</Text> : critical.mm ? criticalNote("mm", "mm") : null}
                     </View>
-                    <TouchableOpacity style={styles.stepBtn} onPress={() => stepField("bar", 0.1)} hitSlop={8}>
-                      <MaterialCommunityIcons name="plus" size={22} color={NAVY} />
-                    </TouchableOpacity>
-                  </View>
-                  {errors.bar ? <Text style={styles.errorText}>{errors.bar}</Text> : null}
 
-                  <Text style={[styles.inputLabel, { marginTop: 16 }]}>{t("inspection.wheel.tread")}</Text>
-                  <View style={styles.stepperRow}>
-                    <TouchableOpacity style={styles.stepBtn} onPress={() => stepField("mm", -0.5)} hitSlop={8}>
-                      <MaterialCommunityIcons name="minus" size={22} color={NAVY} />
-                    </TouchableOpacity>
-                    <View style={[styles.inputRow, styles.inputRowFlex, errors.mm && styles.inputRowError]}>
-                      <TextInput
-                        key={`mm-${currentTarget.position}`}
-                        value={measurements[currentTarget.position]?.mm ?? ""}
-                        onChangeText={(v) => setField(currentTarget.position, "mm", v)}
-                        style={styles.inputCentered}
-                        keyboardType="decimal-pad"
-                        placeholder={t("inspection.wheel.treadPlaceholder")}
-                        placeholderTextColor="#94a3b8"
-                        textAlign="center"
-                      />
-                      <Text style={styles.unit}>mm</Text>
+                    {/* NYOMÁS */}
+                    <View style={styles.inputCol}>
+                      <Text style={styles.colLabel} nativeID="label-pressure">{t("inspection.wheel.pressure")}</Text>
+                      <View style={[styles.valueBox, errors.bar && styles.inputRowError]}>
+                        <TextInput
+                          key={`bar-${currentTarget.position}`}
+                          value={measurements[currentTarget.position]?.bar ?? ""}
+                          onChangeText={(v) => setField(currentTarget.position, "bar", v)}
+                          style={styles.valueInput}
+                          keyboardType="decimal-pad"
+                          placeholder={t("inspection.wheel.pressurePlaceholder")}
+                          placeholderTextColor="#94a3b8"
+                          accessibilityLabel={`${t("inspection.wheel.pressure")} (bar)`}
+                          accessibilityLabelledBy="label-pressure"
+                        />
+                        <Text style={styles.valueUnit}>bar</Text>
+                      </View>
+                      {errors.bar ? <Text style={styles.errorText}>{errors.bar}</Text> : critical.bar ? criticalNote("bar", "bar") : null}
                     </View>
-                    <TouchableOpacity style={styles.stepBtn} onPress={() => stepField("mm", 0.5)} hitSlop={8}>
-                      <MaterialCommunityIcons name="plus" size={22} color={NAVY} />
-                    </TouchableOpacity>
                   </View>
-                  {errors.mm ? <Text style={styles.errorText}>{errors.mm}</Text> : null}
                 </View>
               </View>
             )}
-
             {/* ── ÖSSZEGZÉS ── */}
             {isSummary && (
               <View style={styles.stepBlock}>
@@ -541,23 +588,35 @@ const NewInspectionScreen = ({ navigation, route }) => {
                 </View>
                 <Text style={styles.stepTitle}>{t("inspection.summary.title")}</Text>
                 <Text style={styles.stepHint}>
-                  {t("inspection.summary.odometer", { km: Number(odometer || 0).toLocaleString() })}
+                  {t("inspection.summary.odometer", { km: formatNumber(Number(odometer || 0)) })}
                 </Text>
+
+                {criticalCount > 0 && (
+                  <View style={styles.criticalBanner}>
+                    <MaterialCommunityIcons name="alert" size={18} color="#fff" />
+                    <Text style={styles.criticalBannerText}>
+                      {t("inspection.summary.critical", { count: criticalCount })}
+                    </Text>
+                  </View>
+                )}
 
                 <View style={styles.summaryCard}>
                   {targets.map((t, i) => {
                     const m = measurements[t.position] ?? {};
                     const done = String(m.bar ?? "").trim() && String(m.mm ?? "").trim();
+                    const crit = criticalFlags(m, vehicleType);
                     return (
                       <View key={t.position} style={[styles.summaryRow, i > 0 && styles.summaryDivider]}>
                         <MaterialCommunityIcons
-                          name={done ? "check-circle" : "alert-circle-outline"}
+                          name={crit.any ? "alert" : done ? "check-circle" : "alert-circle-outline"}
                           size={20}
-                          color={done ? "#16a34a" : "#d97706"}
+                          color={crit.any ? CRIT_TEXT : done ? "#16a34a" : "#d97706"}
                         />
                         <Text style={styles.summaryLabel}>{t.label}</Text>
                         <Text style={styles.summaryValue}>
-                          {String(m.bar ?? "—")} bar · {String(m.mm ?? "—")} mm
+                          <Text style={crit.bar && styles.summaryCritical}>{String(m.bar ?? "—")} bar</Text>
+                          {" · "}
+                          <Text style={crit.mm && styles.summaryCritical}>{String(m.mm ?? "—")} mm</Text>
                         </Text>
                       </View>
                     );
@@ -567,32 +626,40 @@ const NewInspectionScreen = ({ navigation, route }) => {
             )}
           </ScrollView>
         </TouchableWithoutFeedback>
-      </KeyboardAvoidingView>
 
-      {/* ALSÓ GOMBSOR */}
-      <View style={styles.footer}>
-        {isSummary ? (
-          <TouchableOpacity
-            style={[styles.primaryBtn, saving && { opacity: 0.6 }]}
-            onPress={handleSave}
-            disabled={saving}
-            activeOpacity={0.85}
-          >
-            {saving ? (
-              <ActivityIndicator color="#fff" />
-            ) : (
-              <>
-                <MaterialCommunityIcons name="content-save-check-outline" size={20} color="#fff" />
-                <Text style={styles.primaryBtnText}>{t("inspection.finish")}</Text>
-              </>
-            )}
-          </TouchableOpacity>
-        ) : (
-          <TouchableOpacity style={styles.primaryBtn} onPress={goNext} activeOpacity={0.85}>
-            <Text style={styles.primaryBtnText}>{isOdometer ? t("inspection.odometer.start") : t("common.next")}</Text>
-            <MaterialCommunityIcons name="arrow-right" size={20} color="#fff" />
-          </TouchableOpacity>
-        )}
+        {/* ALSÓ GOMBSOR – a billentyűzet-magassággal emelt tartalmon belül, hogy a billentyűzet
+            fölé emelkedjen (a szám-billentyűzeten nincs „Kész" gomb) */}
+        <View style={[styles.footer, { paddingBottom: (keyboardOpen ? 0 : Math.max(insets.bottom, 12)) + 8 }]}>
+          {isSummary ? (
+            <TouchableOpacity
+              style={[styles.primaryBtn, saving && { opacity: 0.6 }]}
+              onPress={handleSave}
+              disabled={saving}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+            >
+              {saving ? (
+                <ActivityIndicator color={CTA_TEXT} />
+              ) : (
+                <>
+                  <MaterialCommunityIcons name="content-save-check-outline" size={20} color={CTA_TEXT} />
+                  <Text style={styles.primaryBtnText}>{t("inspection.finish")}</Text>
+                </>
+              )}
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity style={styles.primaryBtn} onPress={goNext} activeOpacity={0.85} accessibilityRole="button">
+              <Text style={styles.primaryBtnText}>
+                {isOdometer
+                  ? t("inspection.odometer.start")
+                  : currentTarget
+                    ? isLastWheel ? t("inspection.wheel.toSummary") : t("inspection.wheel.nextWheel")
+                    : t("common.next")}
+              </Text>
+              <MaterialCommunityIcons name="arrow-right" size={20} color={CTA_TEXT} />
+            </TouchableOpacity>
+          )}
+        </View>
       </View>
     </SafeAreaView>
   );
@@ -609,7 +676,7 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 16,
+    paddingHorizontal: 24,
     paddingTop: 10,
     paddingBottom: 12,
   },
@@ -620,16 +687,18 @@ const styles = StyleSheet.create({
   stepCounterTotal: { color: "#5b6b86", fontSize: 14, fontWeight: "700" },
 
   progressTrack: {
-    height: 5,
-    backgroundColor: "rgba(255,255,255,0.08)",
-    marginHorizontal: 16,
+    height: 6,
+    backgroundColor: TRACK,
+    marginHorizontal: 24,
     borderRadius: 3,
     overflow: "hidden",
     marginBottom: 6,
   },
-  progressFill: { height: "100%", backgroundColor: ACCENT, borderRadius: 3 },
+  // teljes szélesség, a kitöltést a scaleX adja (bal szélről)
+  progressFill: { height: "100%", width: "100%", backgroundColor: ACCENT, borderRadius: 3, transformOrigin: "left" },
 
-  scroll: { padding: 20, paddingBottom: 24 },
+  // bőséges alsó hely, hogy a kritikus-érték doboz ne lógjon a gombsáv alá
+  scroll: { paddingHorizontal: 24, paddingTop: 16, paddingBottom: 48 },
   stepBlock: { alignItems: "center" },
 
   focusIconWrap: {
@@ -646,23 +715,18 @@ const styles = StyleSheet.create({
     alignItems: "center", justifyContent: "center",
     marginTop: 6, marginBottom: 14,
   },
-  nextLabel: {
-    color: "#5b6b86", fontSize: 11, fontWeight: "800",
-    letterSpacing: 1.5, marginBottom: 4,
-  },
   stepTitle: { color: "#fff", fontSize: 24, fontWeight: "800", textAlign: "center", letterSpacing: 0.2 },
   stepHint: { color: "#9fb3d1", fontSize: 13.5, textAlign: "center", marginTop: 8, lineHeight: 19, paddingHorizontal: 10 },
 
-  dotsRow: { flexDirection: "row", gap: 7, marginBottom: 18, flexWrap: "wrap", justifyContent: "center" },
-  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: "rgba(255,255,255,0.18)" },
-  dotActive: { backgroundColor: ACCENT, width: 22 },
-  dotDone: { backgroundColor: "#36e2c6" },
+  // Kerék-lépés felirata (a kerékjelölő alatt)
+  axleLabel: { color: ACCENT, fontSize: 11, fontWeight: "700", letterSpacing: 1.4, textAlign: "center", marginTop: 18 },
+  wheelTitle: { color: "#fff", fontSize: 24, fontWeight: "800", textAlign: "center", marginTop: 4 },
 
   // Fehér beviteli kártya (Master téma)
   inputCard: {
     width: "100%",
     backgroundColor: "#fff",
-    borderRadius: 20,
+    borderRadius: 22,
     padding: 18,
     marginTop: 20,
     shadowColor: "#000",
@@ -683,17 +747,24 @@ const styles = StyleSheet.create({
     height: 52,
   },
   inputRowError: { borderColor: CRIT, backgroundColor: "rgba(239,68,68,0.05)" },
-  inputRowFlex: { flex: 1 },
   input: { flex: 1, fontSize: 20, fontWeight: "700", color: NAVY },
-  inputCentered: { flex: 1, fontSize: 22, fontWeight: "800", color: NAVY },
   unit: { fontSize: 15, color: "#94a3b8", fontWeight: "700", marginLeft: 6 },
-  // +/- léptető sor és gombok
-  stepperRow: { flexDirection: "row", alignItems: "center", gap: 10 },
-  stepBtn: {
-    width: 52, height: 52, borderRadius: 14,
-    backgroundColor: "#eef2f7", borderWidth: 1, borderColor: "#e2e8f0",
-    alignItems: "center", justifyContent: "center",
+  // Kerék-lépés: két oszlop (profilmélység · nyomás)
+  inputCols: { flexDirection: "row", gap: 14 },
+  inputCol: { flex: 1 },
+  colLabel: { color: "#64748b", fontSize: 11.5, fontWeight: "800", textTransform: "uppercase", letterSpacing: 0.6, marginBottom: 8 },
+  valueBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    height: 50,
+    backgroundColor: "#F3F5F8",
+    borderWidth: 1.5,
+    borderColor: "#E1E6EE",
+    borderRadius: 14,
+    paddingHorizontal: 12,
   },
+  valueInput: { flex: 1, minWidth: 0, fontSize: 20, fontWeight: "700", color: NAVY, paddingVertical: 0 },
+  valueUnit: { fontSize: 14, color: "#94a3b8", fontWeight: "700", marginLeft: 4 },
   copyChip: {
     flexDirection: "row", alignItems: "center", gap: 6,
     alignSelf: "flex-start",
@@ -703,6 +774,17 @@ const styles = StyleSheet.create({
   },
   copyChipText: { color: NAVY, fontSize: 13, fontWeight: "700" },
   errorText: { color: CRIT, fontSize: 12.5, fontWeight: "600", marginTop: 6 },
+  criticalNote: {
+    flexDirection: "row", alignItems: "center", gap: 6, marginTop: 8,
+    backgroundColor: "#fee2e2", borderRadius: 10, paddingVertical: 7, paddingHorizontal: 10,
+  },
+  criticalNoteText: { flex: 1, color: CRIT_TEXT, fontSize: 12.5, fontWeight: "700" },
+  criticalBanner: {
+    width: "100%", flexDirection: "row", alignItems: "center", gap: 8,
+    backgroundColor: CRIT_TEXT, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 14, marginTop: 12,
+  },
+  criticalBannerText: { flex: 1, color: "#fff", fontSize: 13.5, fontWeight: "700" },
+  summaryCritical: { color: CRIT_TEXT, fontWeight: "800" },
   subtleHint: { color: "#94a3b8", fontSize: 12.5, marginTop: 6 },
 
   summaryCard: {
@@ -723,27 +805,21 @@ const styles = StyleSheet.create({
   summaryValue: { color: "#475569", fontSize: 13, fontWeight: "700", fontVariant: ["tabular-nums"] },
 
   footer: {
-    paddingHorizontal: 20,
-    paddingTop: 10,
-    paddingBottom: 20,
+    paddingHorizontal: 24,
+    paddingTop: 12,
     borderTopWidth: 1,
-    borderTopColor: "rgba(255,255,255,0.05)",
+    borderTopColor: TRACK,
   },
   primaryBtn: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    backgroundColor: "#1e3a5f",
-    height: 54,
-    borderRadius: 15,
-    elevation: 4,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.3,
-    shadowRadius: 6,
+    backgroundColor: ACCENT,
+    height: 56,
+    borderRadius: 16,
   },
-  primaryBtnText: { color: "#fff", fontSize: 16, fontWeight: "800", letterSpacing: 0.3 },
+  primaryBtnText: { color: CTA_TEXT, fontSize: 17, fontWeight: "800", letterSpacing: 0.2 },
   secondaryBtn: {
     marginTop: 10,
     paddingHorizontal: 24,

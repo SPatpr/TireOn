@@ -3,7 +3,6 @@ import { LinearGradient } from "expo-linear-gradient";
 import React from "react";
 import {
     ActivityIndicator,
-    Alert,
     KeyboardAvoidingView,
     Platform,
     ScrollView,
@@ -14,15 +13,21 @@ import {
     TouchableOpacity,
     View,
 } from "react-native";
+import { useAndroidKeyboardPadding } from "../lib/useKeyboardHeight";
 import * as Animatable from "react-native-animatable";
 import { signUpNewCompany } from "../api/authAPI";
+import { isValidEmail, normalizeEmail } from "../lib/email";
 import { friendlyMessage } from "../lib/errorMessages";
-
-const isValidEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+import { useToast } from "../components/ToastProvider";
+import { useTranslation } from "react-i18next";
 
 const SignUpScreen = ({ navigation }) => {
   const viewRef = React.useRef(null);
   const [loading, setLoading] = React.useState(false);
+  const toast = useToast();
+  const { t } = useTranslation();
+  // Androidon (edge-to-edge) a rendszer nem méretezi át az ablakot → saját emelés (FIX-69)
+  const androidKeyboard = useAndroidKeyboardPadding();
 
   const [data, setData] = React.useState({
     fullName: "",
@@ -39,32 +44,32 @@ const SignUpScreen = ({ navigation }) => {
 
   const handleRegister = async () => {
     if (!data.fullName || !data.companyName || !data.taxId || !data.email || !data.password) {
-      Alert.alert("Hiba", "Kérlek tölts ki minden mezőt!");
+      toast.error(t("auth.fillAll"));
       return;
     }
     if (!isValidEmail(data.email)) {
-      Alert.alert("Hiba", "Kérlek adj meg érvényes email címet!");
+      toast.error(t("auth.invalidEmail"));
       return;
     }
     if (data.password.length < 6) {
-      Alert.alert("Hiba", "A jelszónak legalább 6 karakter hosszúnak kell lennie!");
+      toast.error(t("signup.pwShort"));
       return;
     }
 
     setLoading(true);
     try {
       await signUpNewCompany({
-        email: data.email,
+        email: normalizeEmail(data.email),
         password: data.password,
         fullName: data.fullName,
         companyName: data.companyName,
         taxId: data.taxId,
       });
-      Alert.alert("Siker!", "A fiók sikeresen létrejött.", [
-        { text: "OK", onPress: () => navigation.navigate("SignIn") },
-      ]);
+      // A sikeres regisztráció be is léptet – az App magától a főoldalra visz
+      toast.success(t("signup.created"));
     } catch (error) {
-      Alert.alert("Regisztrációs hiba", friendlyMessage(error, "auth.signUp"));
+      // FIX-17: egységesen alsó értesítő sáv, mint a bejelentkezésnél
+      toast.error(friendlyMessage(error, "auth.signUp"));
     } finally {
       setLoading(false);
     }
@@ -80,19 +85,21 @@ const SignUpScreen = ({ navigation }) => {
   const handleSignInPress = () => {
     if (viewRef.current) {
       viewRef.current.fadeOutDownBig(500).then(() => {
-        navigation.goBack();
+        // FIX-18: ha nincs hova visszalépni (első képernyő), a bejelentkezésre visz
+        if (navigation.canGoBack?.()) navigation.goBack();
+        else navigation.navigate("SignIn");
       });
     }
   };
 
   return (
     <KeyboardAvoidingView
-      style={styles.container}
+      style={[styles.container, { paddingBottom: androidKeyboard }]}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
       <StatusBar backgroundColor="#0A2342" barStyle="light-content" />
       <View style={styles.header}>
-        <Text style={styles.text_header}>Partner Regisztráció</Text>
+        <Text style={styles.text_header}>{t("signup.title")}</Text>
       </View>
       <Animatable.View
         ref={viewRef}
@@ -104,11 +111,11 @@ const SignUpScreen = ({ navigation }) => {
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
         >
-          <Text style={styles.text_footer}>Teljes Név</Text>
+          <Text style={styles.text_footer}>{t("signup.fullName")}</Text>
           <View style={styles.action}>
             <FontAwesome name="user-o" color="#0A2342" size={20} />
             <TextInput
-              placeholder="Pl. Nagy Gábor"
+              placeholder={t("signup.fullNamePh")}
               placeholderTextColor="#666666"
               style={styles.textInput}
               autoCapitalize="words"
@@ -117,12 +124,12 @@ const SignUpScreen = ({ navigation }) => {
           </View>
 
           <Text style={[styles.text_footer, { marginTop: 20 }]}>
-            Cég Hivatalos Neve
+            {t("signup.company")}
           </Text>
           <View style={styles.action}>
             <FontAwesome name="building-o" color="#0A2342" size={20} />
             <TextInput
-              placeholder="Pl. Trans-Logisztika Kft."
+              placeholder={t("signup.companyPh")}
               placeholderTextColor="#666666"
               style={styles.textInput}
               autoCapitalize="words"
@@ -130,11 +137,11 @@ const SignUpScreen = ({ navigation }) => {
             />
           </View>
 
-          <Text style={[styles.text_footer, { marginTop: 20 }]}>Adószám</Text>
+          <Text style={[styles.text_footer, { marginTop: 20 }]}>{t("signup.taxId")}</Text>
           <View style={styles.action}>
             <FontAwesome name="id-card-o" color="#0A2342" size={20} />
             <TextInput
-              placeholder="Pl. 12345678-1-42"
+              placeholder={t("signup.taxIdPh")}
               placeholderTextColor="#666666"
               style={styles.textInput}
               autoCapitalize="none"
@@ -143,11 +150,11 @@ const SignUpScreen = ({ navigation }) => {
             />
           </View>
 
-          <Text style={[styles.text_footer, { marginTop: 20 }]}>Email Cím</Text>
+          <Text style={[styles.text_footer, { marginTop: 20 }]}>{t("auth.emailLabel")}</Text>
           <View style={styles.action}>
             <Feather name="mail" color="#0A2342" size={20} />
             <TextInput
-              placeholder="Az email címed"
+              placeholder={t("auth.emailPlaceholder")}
               placeholderTextColor="#666666"
               style={styles.textInput}
               autoCapitalize="none"
@@ -156,11 +163,11 @@ const SignUpScreen = ({ navigation }) => {
             />
           </View>
 
-          <Text style={[styles.text_footer, { marginTop: 20 }]}>Jelszó</Text>
+          <Text style={[styles.text_footer, { marginTop: 20 }]}>{t("auth.passwordLabel")}</Text>
           <View style={styles.action}>
             <Feather name="lock" color="#0A2342" size={20} />
             <TextInput
-              placeholder="Jelszó"
+              placeholder={t("auth.passwordPlaceholder")}
               placeholderTextColor="#666666"
               secureTextEntry={data.secureTextEntry}
               style={styles.textInput}
@@ -178,7 +185,7 @@ const SignUpScreen = ({ navigation }) => {
 
           <View style={styles.textPrivate}>
             <Text style={styles.color_textPrivate}>
-              A regisztrációval elfogadod az
+              {t("signup.termsPre")}
             </Text>
             <Text
               style={[
@@ -187,9 +194,9 @@ const SignUpScreen = ({ navigation }) => {
               ]}
             >
               {" "}
-              Általános Szerződési Feltételeket
+              {t("signup.terms")}
             </Text>
-            <Text style={styles.color_textPrivate}> és az</Text>
+            <Text style={styles.color_textPrivate}> {t("signup.and")}</Text>
             <Text
               style={[
                 styles.color_textPrivate,
@@ -197,7 +204,7 @@ const SignUpScreen = ({ navigation }) => {
               ]}
             >
               {" "}
-              Adatvédelmi Irányelveket
+              {t("signup.privacy")}
             </Text>
           </View>
 
@@ -212,7 +219,7 @@ const SignUpScreen = ({ navigation }) => {
                   <ActivityIndicator color="#fff" />
                 ) : (
                   <Text style={[styles.textSign, { color: "#fff" }]}>
-                    Fiók Létrehozása
+                    {t("signup.create")}
                   </Text>
                 )}
               </LinearGradient>
@@ -237,7 +244,7 @@ const SignUpScreen = ({ navigation }) => {
                   },
                 ]}
               >
-                Belépés
+                {t("signup.toSignIn")}
               </Text>
             </TouchableOpacity>
           </View>

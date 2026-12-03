@@ -2,9 +2,9 @@
 // AxleConfigurator – saját tengelykiosztás összeállítása
 //
 // A felhasználó EGY kapcsolóval dönti el, hogy a pótkocsi egyes vagy
-// ikerkerekes – ez az ÖSSZES tengelyre egyszerre érvényes. A ritka vegyes
-// pótkocsihoz (pl. iker + egyes) a tengelyenkénti beállítás egy lenyíló
-// részben érhető el. Az eredmény AZONNAL látszik egy sematikus rajzon.
+// ikerkerekes – ez az ÖSSZES tengelyre egyszerre érvényes (tengelyenként
+// eltérő kiosztás itt nem adható meg). Az eredmény AZONNAL látszik egy
+// sematikus rajzon. A korábban rögzített vegyes kiosztást a rajzok kezelik.
 //
 // KULCS: az előnézet UGYANABBÓL a getTrailerLayout() függvényből dolgozik,
 // mint a nagy tervrajz (TrailerBlueprint). Nincs második, elcsúszni képes
@@ -20,7 +20,6 @@
 // =============================================================
 
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { useState } from "react";
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import Svg, { Circle, G, Line, Rect } from "react-native-svg";
 
@@ -109,10 +108,6 @@ const AxleConfigurator = ({ value, onChange, disabled = false }) => {
     emit(next);
   };
 
-  const setWheels = (index, wheelsPerSide) => {
-    emit(config.map((a, i) => (i === index ? { wheels_per_side: wheelsPerSide } : a)));
-  };
-
   // Közös kerék-típus: ha minden tengely egyforma, az az aktív; vegyesnél egyik sem
   const allSame = config.every((a) => a.wheels_per_side === config[0]?.wheels_per_side);
   const commonWheels = allSame ? config[0]?.wheels_per_side : null;
@@ -121,10 +116,6 @@ const AxleConfigurator = ({ value, onChange, disabled = false }) => {
   const setAllWheels = (wheelsPerSide) => {
     emit(config.map(() => ({ wheels_per_side: wheelsPerSide })));
   };
-
-  // A tengelyenkénti beállítás alapból rejtett; vegyes kiosztásnál nyitva
-  // indul, hogy látszódjon, miért nincs kiválasztva a közös kapcsoló
-  const [showPerAxle, setShowPerAxle] = useState(!allSame);
 
   return (
     <View style={disabled && styles.disabled}>
@@ -178,52 +169,6 @@ const AxleConfigurator = ({ value, onChange, disabled = false }) => {
           );
         })}
       </View>
-      {commonWheels == null ? (
-        <Text style={styles.mixedHint}>
-          Vegyes kiosztás – a tengelyek eltérnek. Egy gombnyomással egységesítheted.
-        </Text>
-      ) : null}
-
-      {/* ── TENGELYENKÉNTI FINOMHANGOLÁS (ritka: vegyes pótkocsi) ── */}
-      <TouchableOpacity
-        style={styles.perAxleToggle}
-        onPress={() => setShowPerAxle((v) => !v)}
-        disabled={disabled}
-        activeOpacity={0.7}
-      >
-        <Text style={styles.perAxleToggleText}>Tengelyenkénti beállítás</Text>
-        <MaterialCommunityIcons
-          name={showPerAxle ? "chevron-up" : "chevron-down"}
-          size={18}
-          color="#64748b"
-        />
-      </TouchableOpacity>
-
-      {showPerAxle
-        ? config.map((axle, i) => (
-            <View key={`axle-row-${i}`} style={styles.axleRow}>
-              <Text style={styles.axleName}>{i + 1}. tengely</Text>
-              <View style={styles.segment}>
-                {[1, 2].map((w) => {
-                  const active = axle.wheels_per_side === w;
-                  return (
-                    <TouchableOpacity
-                      key={w}
-                      style={[styles.segmentBtn, active && styles.segmentBtnActive]}
-                      onPress={() => setWheels(i, w)}
-                      disabled={disabled}
-                      activeOpacity={0.8}
-                    >
-                      <Text style={[styles.segmentText, active && styles.segmentTextActive]}>
-                        {w === 1 ? "Egyes" : "Iker"}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </View>
-          ))
-        : null}
 
       {/* ── ÉLŐ ELŐNÉZET ── */}
       <Text style={styles.sectionLabel}>Előnézet</Text>
@@ -268,18 +213,6 @@ const styles = StyleSheet.create({
   bigSegmentTitle: { fontSize: 16, fontWeight: "800", color: "#64748b" },
   bigSegmentSub: { fontSize: 11.5, color: "#94a3b8", marginTop: 2 },
   bigSegmentSubActive: { color: "rgba(255,255,255,0.75)" },
-  mixedHint: { fontSize: 12, color: "#b45309", marginTop: 8, lineHeight: 17 },
-
-  perAxleToggle: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    marginTop: 14,
-    paddingVertical: 4,
-    alignSelf: "flex-start",
-  },
-  perAxleToggleText: { fontSize: 13, fontWeight: "700", color: "#64748b" },
-
   counterRow: { flexDirection: "row", alignItems: "center", gap: 12 },
   stepper: {
     flexDirection: "row",
@@ -309,26 +242,7 @@ const styles = StyleSheet.create({
     fontVariant: ["tabular-nums"],
   },
 
-  axleRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 12,
-    paddingVertical: 7,
-  },
-  axleName: { fontSize: 14.5, fontWeight: "600", color: "#0f172a" },
-  segment: {
-    flexDirection: "row",
-    gap: 4,
-    backgroundColor: "#f1f5f9",
-    borderRadius: 10,
-    padding: 3,
-    borderWidth: 1,
-    borderColor: "#e2e8f0",
-  },
-  segmentBtn: { paddingHorizontal: 16, paddingVertical: 7, borderRadius: 8 },
   segmentBtnActive: { backgroundColor: DARK },
-  segmentText: { fontSize: 13, fontWeight: "700", color: "#64748b" },
   segmentTextActive: { color: "#ffffff" },
 
   preview: {

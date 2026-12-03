@@ -32,6 +32,7 @@ import AddWarehouseTireModal from "../components/AddWarehouseTireModal";
 import { canManageWarehouse } from "../lib/permissions";
 import { friendlyMessage } from "../lib/errorMessages";
 import { log } from "../lib/logger";
+import { matchesQuery } from "../lib/search";
 
 const DARK = "#0A2342";
 
@@ -57,6 +58,12 @@ const WarehouseTireCard = ({ tire }) => {
           {tire.dot_number ? (
             <View style={styles.metaBadge}>
               <Text style={styles.metaBadgeText}>DOT {tire.dot_number}</Text>
+            </View>
+          ) : null}
+          {/* Gyári szám (FIX-44): a bevételezésnél ez a kötelező azonosító */}
+          {tire.serial_number ? (
+            <View style={styles.metaBadge}>
+              <Text style={styles.metaBadgeText}>{tire.serial_number}</Text>
             </View>
           ) : null}
         </View>
@@ -141,14 +148,10 @@ const TireWarehouseScreen = ({ navigation, route }) => {
   };
 
   // Kereső-szűrés (gyártó / modell / méret / DOT / gyári szám / vonalkód)
-  const q = search.trim().toLowerCase();
-  const filteredTires = q
-    ? tires.filter((tr) =>
-        [tr.brand, tr.model, tr.size, tr.dot_number, tr.serial_number, tr.barcode]
-          .filter(Boolean)
-          .some((f) => String(f).toLowerCase().includes(q))
-      )
-    : tires;
+  // (ékezet- és írásjel-független: „kogel” → Kögel, O’Brien = O'Brien – FIX-78)
+  const filteredTires = tires.filter((tr) =>
+    matchesQuery(search, [tr.brand, tr.model, tr.size, tr.dot_number, tr.serial_number, tr.barcode]),
+  );
 
   return (
     <SafeAreaView style={styles.container}>

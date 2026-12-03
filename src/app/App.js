@@ -6,7 +6,7 @@ import { createStackNavigator } from "@react-navigation/stack";
 import * as NavigationBar from "expo-navigation-bar";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { ActivityIndicator, StyleSheet, View } from "react-native";
 import "react-native-gesture-handler";
 import {
   MD3LightTheme,
@@ -21,6 +21,9 @@ import { initLanguage } from "../i18n";
 import BotNav from "../components/botNav";
 import { ErrorBoundary } from "../components/ErrorFallback";
 import OfflineBanner from "../components/OfflineBanner";
+import { clearVehicleStatsCache } from "../hooks/useVehicleStats";
+import { setCurrentUserId } from "../lib/currentUser";
+import { purgeOwnerlessData } from "../lib/offlineQueue";
 import { ToastProvider } from "../components/ToastProvider";
 import { log } from "../lib/logger";
 import { registerPushToken } from "../lib/pushNotifications";
@@ -39,7 +42,9 @@ import SignInScreen from "../screens/SigninScreen";
 import SignUpScreen from "../screens/SignupScreen";
 import TiresScreen from "../screens/tires/TiresScreen";
 import TireWarehouseScreen from "../screens/TireWarehouseScreen";
+import VehicleStatsScreen from "../screens/VehicleStatsScreen";
 import TruckScreen from "../screens/TruckScreen";
+import { CONTENT_MAX_WIDTH } from "../theme/layout";
 const Stack = createStackNavigator();
 
 const { LightTheme } = adaptNavigationTheme({
@@ -68,8 +73,11 @@ const App = () => {
     // A mentett/eszköz-nyelv betöltése az első render ELŐTT (flash-mentes)
     initLanguage().finally(() => setLangReady(true));
 
+    purgeOwnerlessData(); // korábbi verziók felhasználó nélküli mérés-adatai (hibatűrő)
+
     // Kezdeti munkamenet ellenőrzése
     supabase.auth.getSession().then(({ data: { session } }) => {
+      setCurrentUserId(session?.user?.id);
       setSession(session);
       setLoading(false);
       if (session?.user) registerPushToken(); // eszköz push-token regisztráció (hibatűrő)
@@ -78,8 +86,13 @@ const App = () => {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
+      setCurrentUserId(session?.user?.id);
       setSession(session);
       setLoading(false);
+      if (event === "SIGNED_IN" || event === "SIGNED_OUT") {
+        clearVehicleStatsCache(); // az előző felhasználó adata ne látsszon
+        log.info(event === "SIGNED_IN" ? "Bejelentkezés" : "Kijelentkezés");
+      }
       // Bejelentkezéskor regisztráljuk az eszköz push tokenjét (nem blokkoló)
       if (event === "SIGNED_IN" && session?.user) registerPushToken();
     });
@@ -126,7 +139,15 @@ const App = () => {
         <ToastProvider>
         <ErrorBoundary>
         <NavigationContainer theme={LightTheme}>
-        <Stack.Navigator screenOptions={{ headerShown: false }}>
+        <Stack.Navigator
+          screenOptions={{ headerShown: false }}
+          // FIX-68: tableten a képernyők középen, max. 640 pt szélesen (telefonon nincs hatása)
+          screenLayout={({ children }) => (
+            <View style={layoutStyles.outer}>
+              <View style={layoutStyles.inner}>{children}</View>
+            </View>
+          )}
+        >
           {session && session.user ? (
             // Ha be van jelentkezve -> Alsó menüs főoldal
             <>
@@ -192,6 +213,11 @@ const App = () => {
                 options={{ headerShown: false }}
               />
               <Stack.Screen
+                name="VehicleStats"
+                component={VehicleStatsScreen}
+                options={{ headerShown: false }}
+              />
+              <Stack.Screen
                 name="OwnerSettings"
                 component={OwnerSettingsScreen}
                 options={{ headerShown: false }}
@@ -207,7 +233,7 @@ const App = () => {
         </NavigationContainer>
         </ErrorBoundary>
         {/* Csak bejelentkezve érdemes az offline-mérés bannert mutatni */}
-        {session?.user ? <OfflineBanner /> : null}
+        {session?.user ? <OfflineBanner key={session.user.id} /> : null}
         </ToastProvider>
       </PaperProvider>
     </SafeAreaProvider>
@@ -215,3 +241,8 @@ const App = () => {
 };
 
 export default App;
+
+const layoutStyles = StyleSheet.create({
+  outer: { flex: 1, backgroundColor: "#070f1e" },
+  inner: { flex: 1, width: "100%", maxWidth: CONTENT_MAX_WIDTH, alignSelf: "center" },
+});

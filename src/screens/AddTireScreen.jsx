@@ -20,42 +20,47 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import { useAndroidKeyboardPadding } from "../lib/useKeyboardHeight";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { addNewTire } from "../api/tireAPI";
 import { DEFAULT_TIRE_LIMITS, validateTireValues } from "../lib/tireLimits";
 import { getTrailerLayout } from "./tires/components/TrailerBlueprint";
 import { friendlyMessage } from "../lib/errorMessages";
+import { useTranslation } from "react-i18next";
+import { wheelPositionText } from "../lib/positionLabel";
 
-// Kamion pozíció-rács (6 kerék)
-const TRUCK_POSITIONS = [
-  { id: "FL",  label: "Bal\nElső" },
-  { id: "FR",  label: "Jobb\nElső" },
-  { id: "RL1", label: "Bal H.\nBelső" },
-  { id: "RL2", label: "Bal H.\nKülső" },
-  { id: "RR1", label: "Jobb H.\nBelső" },
-  { id: "RR2", label: "Jobb H.\nKülső" },
-];
+// Pozíció-rács: a feliratok a közös, nyelvfüggő pozíció-szövegből jönnek
+// (FIX-67) – a kerékrajzzal és a méréssel egyezően (RL1/RR2 = külső, RL2/RR1 =
+// belső; korábban itt fordítva szerepelt). Két sorba tördelve a rácsgombhoz.
+const TRUCK_CODES = ["FL", "FR", "RL1", "RL2", "RR1", "RR2"];
+const CAR_CODES = ["FL", "FR", "RL", "RR"];
+const gridLabel = (code) => {
+  const text = wheelPositionText(code);
+  return text.includes(" · ") ? text.replace(" · ", "\n") : text.replace(" ", "\n");
+};
 
 // Pótkocsinál a pozíciók a tengelyszámból generálódnak (1/2/3 tengely).
 const getPositionsFor = (vehicleType, axleSpec, twinWheels = false) => {
   if ((vehicleType ?? "").startsWith("trailer")) {
-    return Object.entries(getTrailerLayout(axleSpec, twinWheels).labels).map(([id, label]) => ({
-      id,
-      label: label.replace(" ", "\n"),
-    }));
+    return Object.keys(getTrailerLayout(axleSpec, twinWheels).labels).map((id) => ({ id, label: gridLabel(id) }));
   }
-  return TRUCK_POSITIONS;
+  return (vehicleType === "car" ? CAR_CODES : TRUCK_CODES).map((id) => ({ id, label: gridLabel(id) }));
 };
 
+// Belső érték (a megjelenített felirat fordított: Egyéb / Other)
+const OTHER_BRAND = "Egyéb";
 const BRANDS = [
   "Michelin", "Continental", "Bridgestone",
   "Goodyear", "Pirelli", "Hankook",
-  "Yokohama", "Kumho", "Egyéb",
+  "Yokohama", "Kumho", OTHER_BRAND,
 ];
 
 const DARK = "#0A2342";
 
 const AddTireScreen = ({ navigation, route }) => {
+  const { t } = useTranslation();
+  // Androidon (edge-to-edge) a rendszer nem méretezi át az ablakot → saját emelés (FIX-69)
+  const androidKeyboard = useAndroidKeyboardPadding();
   const vehicleId   = route?.params?.vehicleId   ?? null;
   const plateNumber = route?.params?.plateNumber ?? "Ismeretlen";
   const initPos     = route?.params?.position    ?? null;
@@ -77,27 +82,27 @@ const AddTireScreen = ({ navigation, route }) => {
 
   const handleSave = async () => {
     if (!vehicleId) {
-      Alert.alert("Hiba", "Jármű azonosítója hiányzik.");
+      Alert.alert(t("common.error"), t("addTire.missingVehicle"));
       return;
     }
     if (!position) {
-      Alert.alert("Hiányzó adat", "Kérlek válassz kerékpozíciót!");
+      Alert.alert(t("addTire.missingData"), t("addTire.pickPosition"));
       return;
     }
     if (!treadMm && !pressureBar) {
-      Alert.alert("Hiányzó adat", "Add meg legalább a profilmélységet vagy a légnyomást!");
+      Alert.alert(t("addTire.missingData"), t("addTire.needValue"));
       return;
     }
 
     const { valid, errors } = validateTireValues({ pressureBar, treadMm }, DEFAULT_TIRE_LIMITS);
     if (!valid) {
-      Alert.alert("Érvénytelen érték", errors.pressure || errors.tread);
+      Alert.alert(t("addTire.invalidValue"), errors.pressure || errors.tread);
       return;
     }
 
     setIsSaving(true);
     try {
-      const effectiveBrand = brand === "Egyéb" ? customBrand : brand;
+      const effectiveBrand = brand === OTHER_BRAND ? customBrand : brand;
       await addNewTire(vehicleId, {
         position,
         brand:        effectiveBrand || null,
@@ -108,12 +113,12 @@ const AddTireScreen = ({ navigation, route }) => {
       });
 
       Alert.alert(
-        "Gumi elmentve",
-        `${effectiveBrand || "Gumi"} sikeresen hozzáadva a ${position} pozícióba.`,
+        t("addTire.savedTitle"),
+        t("addTire.savedBody", { brand: effectiveBrand || t("addTire.tireFallback"), pos: wheelPositionText(position) }),
         [{ text: "OK", onPress: () => navigation?.goBack() }],
       );
     } catch (err) {
-      Alert.alert("Mentési hiba", friendlyMessage(err, "tire.create"));
+      Alert.alert(t("addTire.saveError"), friendlyMessage(err, "tire.create"));
     } finally {
       setIsSaving(false);
     }
@@ -122,7 +127,7 @@ const AddTireScreen = ({ navigation, route }) => {
   return (
     <SafeAreaView style={styles.screen}>
       <KeyboardAvoidingView
-        style={{ flex: 1 }}
+        style={{ flex: 1, paddingBottom: androidKeyboard }}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
         {/* FEJLÉC */}
@@ -131,7 +136,7 @@ const AddTireScreen = ({ navigation, route }) => {
             <MaterialCommunityIcons name="chevron-left" size={32} color="white" />
           </TouchableOpacity>
           <View style={styles.headerText}>
-            <Text style={styles.headerTitle}>Gumi hozzáadása</Text>
+            <Text style={styles.headerTitle}>{t("addTire.title")}</Text>
             <Text style={styles.headerSub}>{plateNumber}</Text>
           </View>
         </View>
@@ -145,7 +150,7 @@ const AddTireScreen = ({ navigation, route }) => {
         >
           {/* ── POZÍCIÓ VÁLASZTÓ ── */}
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Kerékpozíció <Text style={styles.required}>*</Text></Text>
+            <Text style={styles.cardTitle}>{t("addTire.position")} <Text style={styles.required}>*</Text></Text>
             <View style={styles.positionGrid}>
               {POSITIONS.map((p) => (
                 <TouchableOpacity
@@ -165,10 +170,10 @@ const AddTireScreen = ({ navigation, route }) => {
 
           {/* ── GUMI ADATAI ── */}
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Gumi adatai</Text>
+            <Text style={styles.cardTitle}>{t("addTire.tireData")}</Text>
 
             {/* Gyártó */}
-            <Text style={styles.fieldLabel}>Gyártó</Text>
+            <Text style={styles.fieldLabel}>{t("addTire.brand")}</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
               {BRANDS.map((b) => (
                 <TouchableOpacity
@@ -176,37 +181,37 @@ const AddTireScreen = ({ navigation, route }) => {
                   style={[styles.chip, brand === b && styles.chipActive]}
                   onPress={() => setBrand(b)}
                 >
-                  <Text style={[styles.chipText, brand === b && styles.chipTextActive]}>{b}</Text>
+                  <Text style={[styles.chipText, brand === b && styles.chipTextActive]}>{b === OTHER_BRAND ? t("addTire.other") : b}</Text>
                 </TouchableOpacity>
               ))}
             </ScrollView>
-            {brand === "Egyéb" && (
+            {brand === OTHER_BRAND && (
               <TextInput
                 style={[styles.textInput, { marginTop: 6 }]}
                 value={customBrand}
                 onChangeText={setCustomBrand}
-                placeholder="Gyártó neve..."
+                placeholder={t("addTire.brandName")}
                 placeholderTextColor="#94a3b8"
               />
             )}
 
             {/* Típus / Modell */}
-            <Text style={styles.fieldLabel}>Típus / Modell</Text>
+            <Text style={styles.fieldLabel}>{t("addTire.model")}</Text>
             <TextInput
               style={styles.textInput}
               value={model}
               onChangeText={setModel}
-              placeholder="pl. X Multi Energy"
+              placeholder={t("addTire.modelPh")}
               placeholderTextColor="#94a3b8"
             />
 
             {/* Gyári szám */}
-            <Text style={styles.fieldLabel}>Gyári szám</Text>
+            <Text style={styles.fieldLabel}>{t("addTire.serial")}</Text>
             <TextInput
               style={styles.textInput}
               value={serialNumber}
               onChangeText={setSerialNumber}
-              placeholder="pl. MCH-2024-00441"
+              placeholder={t("addTire.serialPh")}
               placeholderTextColor="#94a3b8"
               autoCapitalize="characters"
             />
@@ -214,12 +219,12 @@ const AddTireScreen = ({ navigation, route }) => {
 
           {/* ── MÉRT ÉRTÉKEK ── */}
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Mért értékek <Text style={styles.required}>*</Text></Text>
-            <Text style={styles.cardSubtitle}>Legalább egy mező kitöltése kötelező</Text>
+            <Text style={styles.cardTitle}>{t("addTire.measured")} <Text style={styles.required}>*</Text></Text>
+            <Text style={styles.cardSubtitle}>{t("addTire.atLeastOne")}</Text>
 
             <View style={styles.measureRow}>
               <View style={styles.measureField}>
-                <Text style={styles.fieldLabel}>Profilmélység</Text>
+                <Text style={styles.fieldLabel}>{t("addTire.tread")}</Text>
                 <View style={styles.measureInput}>
                   <TextInput
                     style={styles.measureTextInput}
@@ -234,7 +239,7 @@ const AddTireScreen = ({ navigation, route }) => {
               </View>
 
               <View style={styles.measureField}>
-                <Text style={styles.fieldLabel}>Légnyomás</Text>
+                <Text style={styles.fieldLabel}>{t("addTire.pressure")}</Text>
                 <View style={styles.measureInput}>
                   <TextInput
                     style={styles.measureTextInput}
@@ -266,7 +271,7 @@ const AddTireScreen = ({ navigation, route }) => {
             ) : (
               <>
                 <MaterialCommunityIcons name="content-save" size={20} color="white" />
-                <Text style={styles.saveBtnText}>Gumi mentése</Text>
+                <Text style={styles.saveBtnText}>{t("addTire.save")}</Text>
               </>
             )}
           </TouchableOpacity>

@@ -26,6 +26,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { useTranslation } from "react-i18next";
 import { getAdminCounts } from "../api/companyAPI";
 import { getProfile } from "../api/profileApi";
 import { isManagerLevel } from "../lib/permissions";
@@ -33,6 +34,7 @@ import { isManagerLevel } from "../lib/permissions";
 const DARK = "#0A2342";
 
 const AdminDashboardScreen = ({ navigation }) => {
+  const { t } = useTranslation();
   const [checking, setChecking] = useState(true);
   const [allowed, setAllowed] = useState(false);
   const [companyId, setCompanyId] = useState(null);
@@ -76,8 +78,8 @@ const AdminDashboardScreen = ({ navigation }) => {
     {
       key: "analytics",
       icon: "chart-donut",
-      title: "Statisztika & Elemzés",
-      desc: "Flotta-egészség, kopási trendek, riasztások",
+      title: t("adminHub.analytics"),
+      desc: t("adminHub.analyticsDesc"),
       count: null,
       unit: "",
       onPress: () => navigation?.navigate("Analytics"),
@@ -85,8 +87,8 @@ const AdminDashboardScreen = ({ navigation }) => {
     {
       key: "compliance",
       icon: "clipboard-check-outline",
-      title: "Adatfeltöltési fegyelem",
-      desc: "Ki milyen rendszerességgel tölt fel mérési adatot (napi/heti/havi)",
+      title: t("adminHub.compliance"),
+      desc: t("adminHub.complianceDesc"),
       count: null,
       unit: "",
       onPress: () => navigation?.navigate("Compliance"),
@@ -94,8 +96,8 @@ const AdminDashboardScreen = ({ navigation }) => {
     {
       key: "reports",
       icon: "file-document-outline",
-      title: "Jelentések",
-      desc: "Napi/heti/havi összefoglaló, ütemezve és e-mailben is",
+      title: t("adminHub.reports"),
+      desc: t("adminHub.reportsDesc"),
       count: null,
       unit: "",
       onPress: () => navigation?.navigate("Reports"),
@@ -103,37 +105,37 @@ const AdminDashboardScreen = ({ navigation }) => {
     {
       key: "vehicles",
       icon: "truck",
-      title: "Járművek kezelése",
-      desc: "Kamionok, rendszámok, járműtípusok és sofőr-hozzárendelés",
+      title: t("adminHub.vehicles"),
+      desc: t("adminHub.vehiclesDesc"),
       count: counts.vehicles,
-      unit: "jármű",
+      unit: t("adminHub.vehicleUnit"),
       onPress: () => navigation?.navigate("VehiclesManage", { fromAdmin: true }),
     },
     {
       key: "warehouse",
       icon: "warehouse",
-      title: "Abroncs raktár",
-      desc: "Szabad kerekek, új abroncs bevételezése",
+      title: t("adminHub.warehouse"),
+      desc: t("adminHub.warehouseDesc"),
       count: counts.warehouse,
-      unit: "raktáron",
+      unit: t("adminHub.inStock"),
       onPress: () => navigation?.navigate("TireWarehouse", { companyId }),
     },
     {
       key: "drivers",
       icon: "account-hard-hat",
-      title: "Sofőrök",
-      desc: "Sofőr-profilok, telefonszámok, hozzárendelt kamionok",
+      title: t("adminHub.drivers"),
+      desc: t("adminHub.driversDesc"),
       count: counts.drivers,
-      unit: "sofőr",
+      unit: t("adminHub.driverUnit"),
       onPress: () => navigation?.navigate("PeopleManage", { roleScope: "driver" }),
     },
     {
       key: "management",
       icon: "shield-account",
-      title: "Adminok & Menedzserek",
-      desc: "A cégvezetés tagjai, szerepkörök kiosztása",
+      title: t("adminHub.management"),
+      desc: t("adminHub.managementDesc"),
       count: counts.management,
-      unit: "fő",
+      unit: t("adminHub.personUnit"),
       onPress: () => navigation?.navigate("PeopleManage", { roleScope: "management" }),
     },
     // Tulajdonosi jogosultság-mátrix – kizárólag owner
@@ -141,8 +143,8 @@ const AdminDashboardScreen = ({ navigation }) => {
       ? [{
           key: "owner",
           icon: "shield-key",
-          title: "Jogosultságok",
-          desc: "Cég-szintű jogosultsági mátrix (tulajdonos)",
+          title: t("adminHub.permissions"),
+          desc: t("adminHub.permissionsDesc"),
           count: null,
           unit: "",
           onPress: () => navigation?.navigate("OwnerSettings"),
@@ -162,8 +164,8 @@ const AdminDashboardScreen = ({ navigation }) => {
     return (
       <SafeAreaView style={[styles.container, styles.center]}>
         <MaterialCommunityIcons name="lock-outline" size={72} color="#ef4444" />
-        <Text style={styles.deniedTitle}>Hozzáférés megtagadva</Text>
-        <Text style={styles.deniedText}>Ez a felület csak a cégvezetés számára érhető el.</Text>
+        <Text style={styles.deniedTitle}>{t("adminHub.denied")}</Text>
+        <Text style={styles.deniedText}>{t("adminHub.deniedText")}</Text>
       </SafeAreaView>
     );
   }
@@ -176,8 +178,8 @@ const AdminDashboardScreen = ({ navigation }) => {
           <MaterialCommunityIcons name="chevron-left" size={32} color="white" />
         </TouchableOpacity>
         <View style={styles.headerText}>
-          <Text style={styles.headerTitle}>Cégvezérlés</Text>
-          <Text style={styles.headerSubtitle}>Adminisztrációs központ</Text>
+          <Text style={styles.headerTitle}>{t("adminHub.title")}</Text>
+          <Text style={styles.headerSubtitle}>{t("adminHub.subtitle")}</Text>
         </View>
         <MaterialCommunityIcons name="shield-account" size={24} color="#39e6ff" />
       </View>

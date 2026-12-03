@@ -11,6 +11,7 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import DateTimePicker, { DateTimePickerAndroid } from "@react-native-community/datetimepicker";
 import { useFocusEffect } from "@react-navigation/native";
 import { useCallback, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
   FlatList,
@@ -28,20 +29,23 @@ import BottomSheet from "../components/BottomSheet";
 import ReportListItem from "../components/ReportListItem";
 import { friendlyMessage } from "../lib/errorMessages";
 import { reportMatchesPeriod } from "../lib/reportDateFilter";
+import { formatDate } from "../lib/format";
 
 const DARK = "#0A2342";
 
-const fmtDate = (date) =>
-  date.toLocaleDateString("hu-HU", { year: "numeric", month: "2-digit", day: "2-digit" });
+// Nyelvfüggő dátum (FIX-67) – a közös formázóból
+const fmtDate = (date) => formatDate(date);
 
-const DateField = ({ label, value, onPress, onClear }) => (
+const DateField = ({ label, value, onPress, onClear }) => {
+  const { t } = useTranslation();
+  return (
   <View style={styles.dateField}>
     <TouchableOpacity style={styles.dateFieldMain} onPress={onPress} activeOpacity={0.7}>
       <MaterialCommunityIcons name="calendar-month-outline" size={20} color={DARK} />
       <View style={{ flex: 1 }}>
         <Text style={styles.dateFieldLabel}>{label}</Text>
         <Text style={[styles.dateFieldValue, !value && styles.dateFieldEmpty]} numberOfLines={1}>
-          {value ? fmtDate(value) : "Válassz"}
+          {value ? fmtDate(value) : t("allReports.pick")}
         </Text>
       </View>
     </TouchableOpacity>
@@ -51,9 +55,11 @@ const DateField = ({ label, value, onPress, onClear }) => (
       </TouchableOpacity>
     )}
   </View>
-);
+  );
+};
 
 const AllReportsScreen = ({ navigation }) => {
+  const { t, i18n } = useTranslation();
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -133,8 +139,8 @@ const AllReportsScreen = ({ navigation }) => {
           <MaterialCommunityIcons name="chevron-left" size={32} color="white" />
         </TouchableOpacity>
         <View style={styles.headerText}>
-          <Text style={styles.headerTitle}>Összes jelentés</Text>
-          <Text style={styles.headerSubtitle}>Keresés időszak szerint</Text>
+          <Text style={styles.headerTitle}>{t("allReports.title")}</Text>
+          <Text style={styles.headerSubtitle}>{t("allReports.subtitle")}</Text>
         </View>
       </View>
 
@@ -145,7 +151,7 @@ const AllReportsScreen = ({ navigation }) => {
       ) : error && reports.length === 0 ? (
         <View style={styles.center}>
           <MaterialCommunityIcons name="alert-circle-outline" size={64} color="#ef4444" />
-          <Text style={styles.errorTitle}>Nem elérhető</Text>
+          <Text style={styles.errorTitle}>{t("allReports.unavailable")}</Text>
           <Text style={styles.errorText}>{error}</Text>
         </View>
       ) : (
@@ -153,20 +159,22 @@ const AllReportsScreen = ({ navigation }) => {
           <View style={styles.filterArea}>
             <View style={styles.dateRow}>
               <DateField
-                label="Ettől"
+                label={t("allReports.from")}
                 value={fromDate}
                 onPress={() => openPicker("from")}
                 onClear={() => setFromDate(null)}
               />
               <DateField
-                label="Eddig"
+                label={t("allReports.to")}
                 value={toDate}
                 onPress={() => openPicker("to")}
                 onClear={() => setToDate(null)}
               />
             </View>
             <Text style={styles.resultCount}>
-              {hasFilter ? `${visibleReports.length} találat` : `${reports.length} jelentés`}
+              {hasFilter
+                ? t("allReports.hits", { n: visibleReports.length })
+                : t("allReports.count", { n: reports.length })}
             </Text>
           </View>
 
@@ -193,8 +201,8 @@ const AllReportsScreen = ({ navigation }) => {
                 <MaterialCommunityIcons name="file-search-outline" size={36} color="#94a3b8" />
                 <Text style={styles.emptyText}>
                   {hasFilter
-                    ? "Erre az időszakra nincs elkészült jelentés."
-                    : "Még nincs elkészült jelentés."}
+                    ? t("allReports.emptyPeriod")
+                    : t("allReports.emptyAll")}
                 </Text>
               </View>
             }
@@ -204,12 +212,12 @@ const AllReportsScreen = ({ navigation }) => {
 
       {Platform.OS === "ios" && (
         <BottomSheet visible={activeField != null} onClose={() => setActiveField(null)}>
-          <Text style={styles.sheetTitle}>{activeField === "from" ? "Ettől" : "Eddig"}</Text>
+          <Text style={styles.sheetTitle}>{activeField === "from" ? t("allReports.from") : t("allReports.to")}</Text>
           {activeField != null && (
             <DateTimePicker
               mode="date"
               display="inline"
-              locale="hu-HU"
+              locale={String(i18n.language || "hu").startsWith("en") ? "en-US" : "hu-HU"}
               themeVariant="light"
               accentColor={DARK}
               value={draftDate}
@@ -218,7 +226,7 @@ const AllReportsScreen = ({ navigation }) => {
             />
           )}
           <TouchableOpacity style={styles.primaryBtn} onPress={confirmDraft} activeOpacity={0.85}>
-            <Text style={styles.primaryBtnText}>Kész</Text>
+            <Text style={styles.primaryBtnText}>{t("allReports.done")}</Text>
           </TouchableOpacity>
         </BottomSheet>
       )}

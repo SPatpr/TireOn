@@ -11,6 +11,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import { CONTENT_MAX_WIDTH } from "../theme/layout";
 
 const WarehouseTireModal = ({
   visible,
@@ -104,6 +105,9 @@ const styles = StyleSheet.create({
     justifyContent: "flex-end",
   },
   sheet: {
+    width: "100%",
+    maxWidth: CONTENT_MAX_WIDTH, // FIX-68: tableten középen, max. 640 pt
+    alignSelf: "center",
     backgroundColor: "white",
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,

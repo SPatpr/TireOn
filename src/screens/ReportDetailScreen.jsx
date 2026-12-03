@@ -6,11 +6,17 @@
 // a jelentés az appban és az e-mailben garantáltan ugyanazt mutatja,
 // és utólag is pontosan az látszik, ami a készítés pillanatában volt.
 //
+// Új jelentésnél (fleet.as_of = 'period_end', FIX-55) a flotta-állapot az
+// IDŐSZAK VÉGÉN érvényes állapot, külön „nem mért” csoporttal, a számok
+// bejelentésben értendők; a manager jelentése a saját járműveire szól
+// (scope.type = 'manager', FIX-52). A régi jelentések a régi szöveggel.
+//
 // Innen küldhető ki a jelentés e-mailben (send-report-email).
 // =============================================================
 
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useCallback, useEffect, useState } from "react";
+import { Trans, useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
   Alert,
@@ -27,24 +33,17 @@ import { useToast } from "../components/ToastProvider";
 import { enumLabel } from "../constans";
 import { STATUS_TRIAD } from "../theme/status";
 import { friendlyMessage } from "../lib/errorMessages";
+import { positionLabel } from "../lib/positionLabel";
+import { formatReportPeriod } from "../lib/reportPeriod";
+import { formatDate } from "../lib/format";
 
 const DARK = "#0A2342";
 const ACCENT = "#39e6ff";
 
-const POSITION_LABELS = {
-  FL: "Bal első", FR: "Jobb első",
-  RL1: "Bal hátsó 1", RL2: "Bal hátsó 2",
-  RR1: "Jobb hátsó 1", RR2: "Jobb hátsó 2",
-};
-const posLabel = (p) => POSITION_LABELS[p] ?? p ?? "—";
+const posLabel = positionLabel; // pótkocsi-kódokkal is (FIX-83)
 
-const fmtDate = (value) => {
-  if (!value) return "—";
-  const d = new Date(value);
-  return Number.isNaN(d.getTime())
-    ? "—"
-    : d.toLocaleDateString("hu-HU", { year: "numeric", month: "2-digit", day: "2-digit" });
-};
+// Nyelvfüggő dátum (FIX-67)
+const fmtDate = (value) => formatDate(value);
 
 const healthColor = (score) =>
   score >= 80 ? STATUS_TRIAD.good.solid : score >= 50 ? STATUS_TRIAD.warning.solid : STATUS_TRIAD.critical.solid;
@@ -57,6 +56,9 @@ const Kpi = ({ value, label, tone = DARK }) => (
 );
 
 const ReportDetailScreen = ({ navigation, route }) => {
+  // lng: a hook nyelve – az enumLabel ezt kapja, így nyelvváltáskor biztosan friss (FIX-67)
+  const { t, i18n } = useTranslation();
+  const lng = i18n?.language;
   const toast = useToast();
   const reportId = route?.params?.reportId;
 
@@ -80,16 +82,16 @@ const ReportDetailScreen = ({ navigation, route }) => {
   useEffect(() => {
     if (reportId) load();
     else {
-      setError("Hiányzó jelentés-azonosító.");
+      setError(t("reportDetail.missingId"));
       setLoading(false);
     }
-  }, [reportId, load]);
+  }, [reportId, load, t]);
 
   const doSend = async () => {
     setSending(true);
     try {
       const res = await emailReport(reportId);
-      toast.success(`Elküldve: ${(res?.recipients ?? []).join(", ")}`);
+      toast.success(t("reportDetail.sentTo", { list: (res?.recipients ?? []).join(", ") }));
       await load(); // az "elküldve" állapot frissítése
     } catch (err) {
       toast.error(friendlyMessage(err, "report.email"));
@@ -100,11 +102,11 @@ const ReportDetailScreen = ({ navigation, route }) => {
 
   const handleSend = () => {
     Alert.alert(
-      "Küldés e-mailben",
-      "A jelentés az ütemezésnél beállított címzetteknek megy ki. Elküldöd?",
+      t("reportDetail.sendTitle"),
+      t("reportDetail.sendConfirm"),
       [
-        { text: "Mégse", style: "cancel" },
-        { text: "Küldés", onPress: doSend },
+        { text: t("reportDetail.cancel"), style: "cancel" },
+        { text: t("reportDetail.send"), onPress: doSend },
       ],
     );
   };
@@ -121,10 +123,10 @@ const ReportDetailScreen = ({ navigation, route }) => {
     return (
       <SafeAreaView style={[styles.container, styles.center]}>
         <MaterialCommunityIcons name="file-alert-outline" size={64} color="#ef4444" />
-        <Text style={styles.errorTitle}>Nem elérhető</Text>
+        <Text style={styles.errorTitle}>{t("reportDetail.unavailable")}</Text>
         <Text style={styles.errorText}>{error}</Text>
         <TouchableOpacity style={styles.retryBtn} onPress={() => navigation?.goBack()}>
-          <Text style={styles.retryText}>Vissza</Text>
+          <Text style={styles.retryText}>{t("common.back")}</Text>
         </TouchableOpacity>
       </SafeAreaView>
     );
@@ -138,6 +140,8 @@ const ReportDetailScreen = ({ navigation, route }) => {
   const criticals = fleet.critical_list ?? [];
   const rows = compliance.rows ?? [];
   const health = Number(fleet.health_score ?? 0);
+  const periodEnd = fleet.as_of === "period_end";
+  const countWord = periodEnd ? t("reportDetail.reports") : t("reportDetail.measurements");
 
   return (
     <SafeAreaView style={styles.container} edges={["top"]}>
@@ -146,9 +150,9 @@ const ReportDetailScreen = ({ navigation, route }) => {
           <MaterialCommunityIcons name="chevron-left" size={32} color="white" />
         </TouchableOpacity>
         <View style={styles.headerText}>
-          <Text style={styles.headerTitle}>{cadenceLabel(report?.cadence)} jelentés</Text>
+          <Text style={styles.headerTitle}>{t("reportDetail.reportTitle", { cadence: cadenceLabel(report?.cadence) })}</Text>
           <Text style={styles.headerSubtitle}>
-            {fmtDate(report?.period_from)} – {fmtDate(report?.period_to)}
+            {formatReportPeriod(report?.period_from, report?.period_to)}
           </Text>
         </View>
         <MaterialCommunityIcons name="file-document-outline" size={22} color={ACCENT} />
@@ -157,15 +161,15 @@ const ReportDetailScreen = ({ navigation, route }) => {
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
         {/* KPI-k */}
         <View style={styles.kpiRow}>
-          <Kpi value={`${health}%`} label="Flotta-egészség" tone={healthColor(health)} />
+          <Kpi value={`${health}%`} label={t("reportDetail.health")} tone={healthColor(health)} />
           <Kpi
             value={status.critical ?? 0}
-            label="Kritikus abroncs"
+            label={t("reportDetail.criticalTires")}
             tone={STATUS_TRIAD.critical.solid}
           />
           <Kpi
             value={status.warning ?? 0}
-            label="Korrigálandó"
+            label={t("reportDetail.warningTires")}
             tone={STATUS_TRIAD.warning.solid}
           />
         </View>
@@ -173,23 +177,29 @@ const ReportDetailScreen = ({ navigation, route }) => {
         {/* Értelmezés – a védésen is ez a legfontosabb mondat */}
         <View style={styles.explainCard}>
           <MaterialCommunityIcons name="information-outline" size={16} color="#64748b" />
-          <Text style={styles.explainText}>
-            A flotta-állapot a jelentés készítésekor érvényes{" "}
-            <Text style={styles.explainStrong}>pillanatkép</Text>, az aktivitás és az
-            adatfeltöltés a fenti <Text style={styles.explainStrong}>időszakra</Text> vonatkozik.
-          </Text>
+          {periodEnd ? (
+            <Text style={styles.explainText}>
+              <Trans i18nKey="reportDetail.explainPeriodEnd" components={{ b: <Text style={styles.explainStrong} /> }} />
+              {p.scope?.type === "manager" ? t("reportDetail.explainManager") : ""}
+            </Text>
+          ) : (
+            <Text style={styles.explainText}>
+              <Trans i18nKey="reportDetail.explainSnapshot" components={{ b: <Text style={styles.explainStrong} /> }} />
+            </Text>
+          )}
         </View>
 
         {/* Összesítő sorok */}
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Összesítés</Text>
+          <Text style={styles.cardTitle}>{t("reportDetail.summary")}</Text>
           {[
-            ["Jármű a flottában", fleet.vehicles ?? 0],
+            [t("reportDetail.vehicles"), fleet.vehicles ?? 0],
             ["Felszerelt abroncs", fleet.mounted_tires ?? 0],
-            ["Sérült abroncs", status.damaged ?? 0],
-            ["Mérés az időszakban", activity.inspections ?? 0],
-            ["Sérülés-jelentés az időszakban", activity.damage_events ?? 0],
-            ["Kiküldött emlékeztető", activity.reminders_sent ?? 0],
+            [t("reportDetail.damaged"), status.damaged ?? 0],
+            ...(status.unmeasured != null ? [[t("reportDetail.unmeasured"), status.unmeasured]] : []),
+            [periodEnd ? t("reportDetail.reportsInPeriod") : t("reportDetail.measInPeriod"), activity.inspections ?? 0],
+            [t("reportDetail.damageEvents"), activity.damage_events ?? 0],
+            [t("reportDetail.reminders"), activity.reminders_sent ?? 0],
           ].map(([label, value], i, arr) => (
             <View key={label} style={[styles.statRow, i < arr.length - 1 && styles.rowDivider]}>
               <Text style={styles.statLabel}>{label}</Text>
@@ -199,7 +209,7 @@ const ReportDetailScreen = ({ navigation, route }) => {
         </View>
 
         {/* Beavatkozást igénylő abroncsok */}
-        <Text style={styles.sectionTitle}>Beavatkozást igénylő abroncsok</Text>
+        <Text style={styles.sectionTitle}>{t("reportDetail.needAction")}</Text>
         <View style={styles.card}>
           {criticals.length === 0 ? (
             <View style={styles.okRow}>
@@ -208,7 +218,7 @@ const ReportDetailScreen = ({ navigation, route }) => {
                 size={20}
                 color={STATUS_TRIAD.good.solid}
               />
-              <Text style={styles.okText}>Nincs beavatkozást igénylő abroncs.</Text>
+              <Text style={styles.okText}>{t("reportDetail.noneNeedAction")}</Text>
             </View>
           ) : (
             criticals.map((c, i) => (
@@ -233,11 +243,11 @@ const ReportDetailScreen = ({ navigation, route }) => {
 
         {/* Adatfeltöltési fegyelem */}
         <Text style={styles.sectionTitle}>
-          Adatfeltöltési fegyelem ({compliance.active_staff ?? 0}/{compliance.staff ?? 0})
+          {t("reportDetail.compliance")} ({compliance.active_staff ?? 0}/{compliance.staff ?? 0})
         </Text>
         <View style={styles.card}>
           {rows.length === 0 ? (
-            <Text style={styles.okText}>Nincs adat az időszakra.</Text>
+            <Text style={styles.okText}>{t("reportDetail.noData")}</Text>
           ) : (
             rows.map((r, i) => (
               <View
@@ -245,13 +255,13 @@ const ReportDetailScreen = ({ navigation, route }) => {
                 style={[styles.staffRow, i < rows.length - 1 && styles.rowDivider]}
               >
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.staffName}>{r.full_name || "Névtelen"}</Text>
+                  <Text style={styles.staffName}>{r.full_name || t("reportDetail.unnamed")}</Text>
                   <Text style={styles.staffMeta}>
-                    {enumLabel("user_role", r.role)}
+                    {enumLabel("user_role", r.role, lng)}
                     {r.plate ? ` · ${r.plate}` : ""}
                     {r.days_since_last == null
-                      ? " · még sosem töltött fel"
-                      : ` · ${r.days_since_last} napja töltött fel`}
+                      ? t("reportDetail.neverUploaded")
+                      : t("reportDetail.uploadedAgo", { n: r.days_since_last })}
                   </Text>
                 </View>
                 <View
@@ -276,7 +286,7 @@ const ReportDetailScreen = ({ navigation, route }) => {
                       },
                     ]}
                   >
-                    {r.inspection_count ?? 0} mérés
+                    {r.inspection_count ?? 0} {countWord}
                   </Text>
                 </View>
               </View>
@@ -296,14 +306,14 @@ const ReportDetailScreen = ({ navigation, route }) => {
           ) : (
             <>
               <MaterialCommunityIcons name="email-arrow-right-outline" size={19} color="#ffffff" />
-              <Text style={styles.sendBtnText}>Küldés e-mailben</Text>
+              <Text style={styles.sendBtnText}>{t("reportDetail.sendByEmail")}</Text>
             </>
           )}
         </TouchableOpacity>
 
         {report?.emailed_at ? (
           <Text style={styles.sentNote}>
-            Utoljára elküldve: {fmtDate(report.emailed_at)}
+            {t("reportDetail.lastSent", { date: fmtDate(report.emailed_at) })}
             {report.emailed_to?.length ? ` · ${report.emailed_to.join(", ")}` : ""}
           </Text>
         ) : null}

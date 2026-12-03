@@ -16,7 +16,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 
 import { getCompanySettings } from "../api/companyAPI";
-import { deleteEmployee, getEmployees, updateEmployee } from "../api/employee";
+import { getEmployees, setEmployeeActive, updateEmployee } from "../api/employee";
 import { getProfile } from "../api/profileApi";
 import AddEmployeeModal from "../components/AddEmployeeModal";
 import EditEmployeeModal from "../components/EditEmployeeModal";
@@ -25,11 +25,15 @@ import { canEditEmployee, DEFAULT_COMPANY_SETTINGS, isManagerLevel } from "../li
 import { enumLabel } from "../constans";
 import { friendlyMessage } from "../lib/errorMessages";
 import { log } from "../lib/logger";
+import { FONT_SCALE_MAX } from "../lib/fontScale";
+import { matchesQuery } from "../lib/search";
 
 const MANAGEMENT_ROLES = ["owner", "admin", "manager"];
 
 const EmployeesScreen = ({ navigation, route }) => {
-  const { t } = useTranslation();
+  // lng: a hook nyelve – az enumLabel ezt kapja, így nyelvváltáskor biztosan friss (FIX-67)
+  const { t, i18n } = useTranslation();
+  const lng = i18n?.language;
   // roleScope: az Admin Központból nyitva 'driver' vagy 'management'
   const roleScope = route?.params?.roleScope ?? null;
   const scopeTitle =
@@ -136,25 +140,26 @@ const EmployeesScreen = ({ navigation, route }) => {
     }
   };
 
-  const handleDeleteEmployee = async (id) => {
+  // Inaktiválás / újraaktiválás (törlés helyett, FIX-49). A lista frissül,
+  // az inaktív munkatárs szürke jelvénnyel a listában marad.
+  const handleSetEmployeeActive = async (id, active) => {
     try {
-      await deleteEmployee(id);
-      // Azonnali local state frissítés visszaigazolásként
-      setEmployees((prev) => prev.filter((e) => e.id !== id));
+      await setEmployeeActive(id, active);
       setEditModalVisible(false);
       setSelectedEmployee(null);
-      Alert.alert(t("staff.deletedTitle"), t("staff.deleted"));
+      Alert.alert(
+        t(active ? "staff.reactivatedTitle" : "staff.deactivatedTitle"),
+        t(active ? "staff.reactivated" : "staff.deactivated"),
+      );
       fetchEmployees(true);
     } catch (error) {
-      Alert.alert(t("staff.deleteError"), friendlyMessage(error, "employee.delete"));
+      Alert.alert(t("staff.statusError"), friendlyMessage(error, "employee.status"));
     }
   };
 
   // --- SZŰRÉS LOGIKA ---
   const filteredEmployees = employees.filter((emp) => {
-    const matchesSearch =
-      emp.full_name?.toLowerCase().includes(searchText.toLowerCase()) ||
-      emp.email?.toLowerCase().includes(searchText.toLowerCase());
+    const matchesSearch = matchesQuery(searchText, [emp.full_name, emp.email]);
 
     // Admin Központból érkező szűkítés (felülírja a chip-szűrőt)
     if (roleScope === "driver") return matchesSearch && emp.role === "driver";
@@ -170,7 +175,7 @@ const EmployeesScreen = ({ navigation, route }) => {
     return (
       <SafeAreaView style={[styles.container, styles.centerContainer]}>
         <ActivityIndicator size="large" color="#ffffff" />
-        <Text style={{ color: "white", marginTop: 10 }}>
+        <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={{ color: "white", marginTop: 10 }}>
           {t("staff.checkingPermissions")}
         </Text>
       </SafeAreaView>
@@ -182,8 +187,8 @@ const EmployeesScreen = ({ navigation, route }) => {
     return (
       <SafeAreaView style={[styles.container, styles.centerContainer]}>
         <Ionicons name="lock-closed-outline" size={80} color="#ef4444" />
-        <Text style={styles.deniedTitle}>{t("staff.deniedTitle")}</Text>
-        <Text style={styles.deniedSubtitle}>
+        <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.deniedTitle}>{t("staff.deniedTitle")}</Text>
+        <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.deniedSubtitle}>
           {t("staff.deniedSubtitle")}
         </Text>
       </SafeAreaView>
@@ -199,7 +204,7 @@ const EmployeesScreen = ({ navigation, route }) => {
           <TouchableOpacity onPress={() => navigation?.goBack()} style={styles.scopeBackBtn}>
             <Ionicons name="chevron-back" size={28} color="white" />
           </TouchableOpacity>
-          <Text style={styles.scopeTitle}>{scopeTitle}</Text>
+          <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.scopeTitle}>{scopeTitle}</Text>
         </View>
       )}
 
@@ -207,7 +212,7 @@ const EmployeesScreen = ({ navigation, route }) => {
       <View style={styles.searchContainer}>
         <View style={styles.searchBar}>
           <Feather name="search" size={20} color="#888" />
-          <TextInput
+          <TextInput maxFontSizeMultiplier={FONT_SCALE_MAX}
             placeholder={t("staff.searchPlaceholder")}
             placeholderTextColor="#888"
             style={styles.searchInput}
@@ -234,13 +239,13 @@ const EmployeesScreen = ({ navigation, route }) => {
               ]}
               onPress={() => setFilter(cat)}
             >
-              <Text
+              <Text maxFontSizeMultiplier={FONT_SCALE_MAX}
                 style={[
                   styles.filterTabText,
                   filter === cat && styles.activeFilterTabText,
                 ]}
               >
-                {(cat === "Összes" ? t("staff.filterAll") : enumLabel("user_role", cat)).toUpperCase()}
+                {(cat === "Összes" ? t("staff.filterAll") : enumLabel("user_role", cat, lng)).toUpperCase()}
               </Text>
             </TouchableOpacity>
           ))}
@@ -252,7 +257,7 @@ const EmployeesScreen = ({ navigation, route }) => {
       {loading && !refreshing ? (
         <View style={styles.centerContainer}>
           <ActivityIndicator size="large" color="#ffffff" />
-          <Text style={{ color: "white", marginTop: 10 }}>
+          <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={{ color: "white", marginTop: 10 }}>
             {t("staff.loadingData")}
           </Text>
         </View>
@@ -271,7 +276,7 @@ const EmployeesScreen = ({ navigation, route }) => {
           )}
           ListEmptyComponent={
             <View style={styles.centerContainer}>
-              <Text style={styles.emptyText}>
+              <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.emptyText}>
                 {t("staff.emptyResults")}
               </Text>
             </View>
@@ -293,7 +298,7 @@ const EmployeesScreen = ({ navigation, route }) => {
         currentUserRole={userRole}
         onClose={() => setEditModalVisible(false)}
         onSave={handleUpdateEmployee}
-        onDelete={handleDeleteEmployee}
+        onSetActive={handleSetEmployeeActive}
       />
 
       {/* MEGHÍVÁS MODAL */}

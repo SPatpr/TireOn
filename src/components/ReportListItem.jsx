@@ -1,21 +1,21 @@
 // Egy elkészült jelentés kártyája a listákban (Jelentések, Összes jelentés)
 
 import { MaterialCommunityIcons } from "@expo/vector-icons";
+import { useTranslation } from "react-i18next";
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 
 import { cadenceLabel } from "../api/reportAPI";
+import { formatDate } from "../lib/format";
+import { formatReportPeriod } from "../lib/reportPeriod";
 
 const DARK = "#0A2342";
 
-const fmtDate = (value) => {
-  if (!value) return "—";
-  const d = new Date(value);
-  return Number.isNaN(d.getTime())
-    ? "—"
-    : d.toLocaleDateString("hu-HU", { year: "numeric", month: "2-digit", day: "2-digit" });
-};
+// Nyelvfüggő dátum (FIX-67)
+const fmtDate = (value) => formatDate(value);
 
-const ReportListItem = ({ report, onPress }) => (
+const ReportListItem = ({ report, onPress }) => {
+  const { t } = useTranslation();
+  return (
   <TouchableOpacity style={styles.reportCard} activeOpacity={0.85} onPress={onPress}>
     <View style={styles.reportIcon}>
       <MaterialCommunityIcons
@@ -27,11 +27,12 @@ const ReportListItem = ({ report, onPress }) => (
 
     <View style={{ flex: 1 }}>
       <Text style={styles.reportTitle}>
-        {fmtDate(report.period_from)} – {fmtDate(report.period_to)}
+        {/* FIX-85: a period_to kizáró határ – az utolsó nap a megelőző nap */}
+        {formatReportPeriod(report.period_from, report.period_to)}
       </Text>
       <Text style={styles.reportPeriod}>
-        {cadenceLabel(report.cadence)} jelentés
-        {report.source === "scheduled" ? " · automatikus" : ""}
+        {t("reports.reportTitle", { cadence: cadenceLabel(report.cadence) })}
+        {report.source === "scheduled" ? ` · ${t("reports.automatic")}` : ""}
       </Text>
       <View style={styles.reportMetaRow}>
         <MaterialCommunityIcons
@@ -40,14 +41,17 @@ const ReportListItem = ({ report, onPress }) => (
           color={report.emailed_at ? "#0f766e" : "#94a3b8"}
         />
         <Text style={[styles.reportMeta, report.emailed_at && { color: "#0f766e" }]}>
-          {report.emailed_at ? `Elküldve ${fmtDate(report.emailed_at)}` : "Még nem lett elküldve"}
+          {report.emailed_at
+            ? t("reports.sentOn", { date: fmtDate(report.emailed_at) })
+            : t("reports.notSent")}
         </Text>
       </View>
     </View>
 
     <MaterialCommunityIcons name="chevron-right" size={24} color="#94a3b8" />
   </TouchableOpacity>
-);
+  );
+};
 
 export default ReportListItem;
 

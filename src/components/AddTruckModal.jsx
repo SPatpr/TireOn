@@ -1,5 +1,5 @@
 import { Feather, FontAwesome5 } from "@expo/vector-icons";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
@@ -16,24 +16,29 @@ import {
 import { enumLabel } from "../constans.js";
 import AxleConfigurator from "./AxleConfigurator";
 import Dropdown from "./Dropdown";
+import { CONTENT_MAX_WIDTH } from "../theme/layout";
 
 // A vehicles.type enum érvényes, kisbetűs értékei (truck / trailer / car)
 const TYPE_VALUES = ["truck", "trailer", "car"];
 
+const EMPTY_FORM = {
+  plate_number: "",
+  vin_number: "",
+  brand: "",
+  model: "",
+  type: "truck", // ÉRVÉNYES enum-alapérték (korábban "tractor" → INSERT hiba)
+  // Tengelykiosztás – CSAK pótkocsinál. Ez az igazságforrás; az
+  // axle_count és a twin_wheels ebből származik (szerveroldali trigger).
+  axle_config: [{ wheels_per_side: 1 }, { wheels_per_side: 1 }],
+  current_km: "",
+  status: "active",
+};
+
 const AddTruckModal = ({ visible, onClose, onSave }) => {
-  const { t } = useTranslation();
-  const [formData, setFormData] = useState({
-    plate_number: "",
-    vin_number: "",
-    brand: "",
-    model: "",
-    type: "truck", // ÉRVÉNYES enum-alapérték (korábban "tractor" → INSERT hiba)
-    // Tengelykiosztás – CSAK pótkocsinál. Ez az igazságforrás; az
-    // axle_count és a twin_wheels ebből származik (szerveroldali trigger).
-    axle_config: [{ wheels_per_side: 1 }, { wheels_per_side: 1 }],
-    current_km: "",
-    status: "active",
-  });
+  // lng: a hook nyelve – az enumLabel ezt kapja, így nyelvváltáskor biztosan friss (FIX-67)
+  const { t, i18n } = useTranslation();
+  const lng = i18n?.language;
+  const [formData, setFormData] = useState(EMPTY_FORM);
 
   // Dupla-kattintás védelem: a ref SYNCHRON, így a UGYANABBAN a tick-ben
   // érkező második tapot is megfogja (a state-alapú guard nem fogná).
@@ -43,6 +48,14 @@ const AddTruckModal = ({ visible, onClose, onSave }) => {
   // Mezőnkénti hibák – a rendszám és az alvázszám kötelező
   // (az adatbázis is kikényszeríti: trg_require_vehicle_identity)
   const [errors, setErrors] = useState({});
+
+  // Minden megnyitás tiszta űrlappal indul (a modal csak elrejtődik, nem
+  // szűnik meg). Sikertelen mentésnél nyitva marad → az adat megmarad.
+  useEffect(() => {
+    if (!visible) return;
+    setFormData(EMPTY_FORM);
+    setErrors({});
+  }, [visible]);
 
   const handleInputChange = (field, value) => {
     setFormData({ ...formData, [field]: value });
@@ -171,7 +184,7 @@ const AddTruckModal = ({ visible, onClose, onSave }) => {
                   selectedValue={formData.type}
                   onValueChange={(val) => handleInputChange("type", val)}
                   items={TYPE_VALUES.map((value) => ({
-                    label: enumLabel("vehicle_type", value),
+                    label: enumLabel("vehicle_type", value, lng),
                     value,
                   }))}
                 />
@@ -231,6 +244,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   modalContainer: {
+    maxWidth: CONTENT_MAX_WIDTH, // FIX-68: tableten középen, max. 640 pt
+    alignSelf: "center",
     width: "95%",
     maxHeight: "85%",
   },

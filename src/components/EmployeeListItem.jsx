@@ -16,9 +16,14 @@ import {
 import { useTranslation } from "react-i18next";
 
 import { enumLabel } from "../constans";
+import { assignedVehicles } from "../lib/driverVehicles";
+import { FONT_SCALE_MAX } from "../lib/fontScale";
 
 const EmployeeListItem = ({ item }) => {
-  const { t } = useTranslation();
+  // lng: a hook nyelve – az enumLabel ezt kapja, így nyelvváltáskor biztosan friss (FIX-67)
+  const { t, i18n } = useTranslation();
+  const lng = i18n?.language;
+  const plates = assignedVehicles(item).map((v) => v.plate_number).filter(Boolean);
   // Telefonszám hívása funkció
   const makeCall = async () => {
     if (!item.phone_number) {
@@ -33,7 +38,7 @@ const EmployeeListItem = ({ item }) => {
   };
 
   return (
-    <View style={styles.card}>
+    <View style={[styles.card, item.status === "inactive" && styles.cardInactive]}>
       <View style={styles.cardTop}>
         {/* AVATAR - Ha nincs kép, egy alapértelmezett ikont mutatunk */}
         {item.avatar_url ? (
@@ -46,14 +51,14 @@ const EmployeeListItem = ({ item }) => {
 
         <View style={styles.infoContainer}>
           {/* NÉV - Az adatbázisból: full_name */}
-          <Text style={styles.nameText}>
+          <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.nameText}>
             {item.full_name || t("staff.unnamed")}
           </Text>
 
           <View style={styles.roleRow}>
             {/* POZÍCIÓ - A konstans fájlból kérjük le a magyar megfelelőt */}
-            <Text style={styles.roleText}>
-              {enumLabel("user_role", item.role)}
+            <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.roleText}>
+              {enumLabel("user_role", item.role, lng)}
             </Text>
 
             <Ionicons
@@ -71,10 +76,20 @@ const EmployeeListItem = ({ item }) => {
               size={16}
               color="#64748b"
             />
-            <Text style={styles.subText}>
+            <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.subText}>
               {item.phone_number || t("staff.notProvided")}
             </Text>
           </View>
+
+          {/* HOZZÁRENDELT JÁRMŰVEK (FIX-46) – rendszámok, ha vannak */}
+          {plates.length > 0 && (
+            <View style={styles.subRow}>
+              <MaterialCommunityIcons name="truck-outline" size={16} color="#64748b" />
+              <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.subText} numberOfLines={2}>
+                {plates.join(", ")}
+              </Text>
+            </View>
+          )}
         </View>
 
         {/* HÍVÁS GOMB */}
@@ -90,7 +105,9 @@ const EmployeeListItem = ({ item }) => {
           { backgroundColor: item.status === "active" ? "#22c55e" : "#94a3b8" },
         ]}
       >
-        <Text style={styles.statusText}>{item.status?.toUpperCase()}</Text>
+        <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.statusText}>
+          {t(item.status === "inactive" ? "staff.statusInactive" : "staff.statusActive")}
+        </Text>
       </View>
     </View>
   );
@@ -99,6 +116,7 @@ const EmployeeListItem = ({ item }) => {
 export default EmployeeListItem;
 
 const styles = StyleSheet.create({
+  cardInactive: { opacity: 0.6 },
   card: {
     backgroundColor: "white",
     borderRadius: 20,
@@ -128,8 +146,8 @@ const styles = StyleSheet.create({
   },
   roleRow: { flexDirection: "row", alignItems: "center", marginBottom: 6 },
   roleText: { fontSize: 14, color: "#64748b", textTransform: "capitalize" },
-  subRow: { flexDirection: "row", alignItems: "center" },
-  subText: { fontSize: 13, marginLeft: 6, color: "#64748b" },
+  subRow: { flexDirection: "row", alignItems: "center", marginTop: 2 },
+  subText: { fontSize: 13, marginLeft: 6, color: "#64748b", flexShrink: 1 },
   phoneButton: {
     width: 45,
     height: 45,

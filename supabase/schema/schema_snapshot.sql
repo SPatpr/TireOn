@@ -1,5 +1,5 @@
 -- =============================================================
--- TireOn Fleet – ADATBÁZIS-SÉMA PILLANATKÉP
+-- TireOn:Fleet – ADATBÁZIS-SÉMA PILLANATKÉP
 --
 -- Készült: 2026-08-31, az éles Supabase projekt (dyaodhjchghfxdngyljn)
 -- rendszerkatalógusából generálva.
@@ -597,12 +597,12 @@ CREATE POLICY "test_logs_insert_any" ON public.test_logs FOR INSERT TO anon, aut
 -- 6. TRIGGEREK
 --
 -- A triggerfüggvények törzse a migrációkban van (magyar kommentárral):
---   prevent_profile_priv_escalation → 20260713_security_audit_fixes.sql
---   log_tire_damage_event           → 20260716_log_tire_damage_event.sql
---   notify_tire_threshold           → 20260713_push_and_wear_prediction.sql
---   set_tire_company_id             → 20260615_tires_company_warehouse.sql
---   enforce_tire_vehicle_company    → 20260713_security_audit_fixes.sql
---   distribute_odometer_delta       → 20260715_tire_mileage_delta.sql
+--   prevent_profile_priv_escalation → 20260713173232_security_audit_fixes.sql
+--   log_tire_damage_event           → 20260716123008_log_tire_damage_event.sql
+--   notify_tire_threshold           → 20260713180305_push_and_wear_prediction.sql
+--   set_tire_company_id             → 20260615072908_tires_company_warehouse.sql
+--   enforce_tire_vehicle_company    → 20260713173232_security_audit_fixes.sql
+--   distribute_odometer_delta       → 20260715083021_tire_mileage_delta.sql
 -- ═════════════════════════════════════════════════════════════
 
 -- Jogosultság-emelés tiltása (a sofőr nem tudja adminná tenni magát)
@@ -644,4 +644,4 @@ CREATE TRIGGER trg_distribute_odometer_delta
 --   notify-missing-uploads  '0 16 * * *'  SELECT public.notify_missing_uploads();
 --   run-scheduled-reports   '0 5 * * *'   SELECT public.run_scheduled_reports();
 --
--- Lásd: 20260831_upload_reminder_cron.sql és 20260831_scheduled_reports.sql
+-- Lásd: 20260831093039_upload_reminder_cron.sql és 20260831100703_scheduled_reports.sql

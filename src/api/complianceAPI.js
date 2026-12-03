@@ -3,7 +3,7 @@
 //
 // A get_driver_compliance() Postgres RPC-t hívja, amely a választott
 // ütem (napi/heti/havi) szerint időszakokra bontja a vizsgált ablakot,
-// és munkatársanként megadja, hány időszakban volt egyáltalán feltöltés.
+// és sofőrönként megadja, hány időszakban volt egyáltalán feltöltés.
 //
 // A "rendszeresség" mérőszáma tehát NEM a mérések darabszáma, hanem:
 //   compliance_rate = aktív időszakok / elvárt időszakok * 100
@@ -80,7 +80,7 @@ export async function getDriverCompliance(cadence = "daily", periods = null) {
     // szándékosan, mert a vezetőt az érdekli, kinél kell beavatkozni.
     staff: (data?.staff ?? []).map((s) => ({
       id:              s.id,
-      name:            s.full_name || "Névtelen munkatárs",
+      name:            s.full_name || "Névtelen sofőr",
       role:            s.role ?? "driver",
       avatarUrl:       s.avatar_url ?? null,
       phone:           s.phone_number ?? null,

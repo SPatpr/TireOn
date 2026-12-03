@@ -1,11 +1,13 @@
-import { edgeFunctionError } from "../lib/errorMessages";
+import { edgeFunctionError, isClientError } from "../lib/errorMessages";
 import { supabase } from "../lib/supabase";
 import { log } from "../lib/logger";
+import { appLanguage } from "../lib/appLanguage";
 
 export const inviteEmployee = async (employeeData) => {
   try {
+    // lang: a meghívó levél a meghívó app-nyelvén megy (FIX-67)
     const { data, error } = await supabase.functions.invoke("invite-employee", {
-      body: employeeData,
+      body: { ...employeeData, lang: appLanguage() },
     });
 
     if (error) {
@@ -17,7 +19,9 @@ export const inviteEmployee = async (employeeData) => {
 
     return data;
   } catch (error) {
-    log.error("Invite API Error", error);
+    // Foglalt e-mail, hiányzó mező stb. → csak breadcrumb, nem Sentry-esemény
+    if (isClientError(error)) log.warn("Invite elutasítva", error);
+    else log.error("Invite API Error", error);
     throw error;
   }
 };
@@ -111,40 +115,40 @@ export const updateEmployee = async (id, updateData) => {
 };
 
 // =============================================================
-// ALKALMAZOTT TÖRLÉSE
-// A profiles sor törlése. A függőségeket a DB kezeli:
-//   • driver_vehicles → ON DELETE CASCADE
-//   • inspections / tire_history / pending_invitations → ON DELETE SET NULL
-// (Az auth.users sor megmarad – teljes törléshez service-role Edge Function kell.)
+// ALKALMAZOTT INAKTIVÁLÁSA / ÚJRAAKTIVÁLÁSA (FIX-49)
+// Törlés helyett (user döntése 2026-11-26). A manage-employee Edge Function
+// (service role) végzi: belépés tiltása / feloldása, status, és inaktiváláskor
+// a jármű-hozzárendelések és a push tokenek törlése. A mérések megmaradnak.
+// A jogosultságot (csak nálad alacsonyabb rangú, saját cégbeli munkatárs)
+// a függvény ellenőrzi.
 // =============================================================
-export const deleteEmployee = async (id) => {
+export const setEmployeeActive = async (id, active) => {
   if (!id) throw new Error("Hiányzó alkalmazott azonosító!");
-
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-  if (authError || !user) throw new Error("Nem vagy bejelentkezve!");
-  if (id === user.id) throw new Error("Saját magadat nem törölheted!");
-
-  const { data: profile, error: profileError } = await supabase
-    .from("profiles")
-    .select("company_id, role")
-    .eq("id", user.id)
-    .single();
-  if (profileError || !profile) throw new Error("Profil nem található!");
-  if (!["owner", "admin", "manager"].includes(profile.role))
-    throw new Error("Nincs jogosultságod alkalmazottat törölni!");
-
-  const { error } = await supabase
-    .from("profiles")
-    .delete()
-    .eq("id", id)
-    .eq("company_id", profile.company_id);
-
-  if (error) {
-    log.error("deleteEmployee Error", error);
+  try {
+    const { data, error } = await supabase.functions.invoke("manage-employee", {
+      body: { action: active ? "reactivate" : "deactivate", profileId: id },
+    });
+    if (error) throw await edgeFunctionError(error, "Nem sikerült módosítani a munkatárs státuszát.");
+    return data; // { status }
+  } catch (error) {
+    if (isClientError(error)) log.warn("Státuszváltás elutasítva", error);
+    else log.error("setEmployeeActive Error", error);
     throw error;
   }
-  return { success: true };
+};
+
+// =============================================================
+// JÁRMŰ HOZZÁRENDELÉSE egy (már létező) dolgozóhoz – a meghívó ablakból
+// (FIX-47). Az RLS (dv_insert_scope) engedi: saját kezelésű jármű, saját
+// cégbeli, aktív, nálad alacsonyabb rangú dolgozó. Duplikátum esetén csendben kész.
+// =============================================================
+export const assignVehicleToEmployee = async (profileId, vehicleId) => {
+  if (!profileId || !vehicleId) return;
+  const { error } = await supabase
+    .from("driver_vehicles")
+    .insert({ profile_id: profileId, vehicle_id: vehicleId });
+  if (error && error.code !== "23505") {
+    log.error("Jármű-hozzárendelés hiba", error);
+    throw error;
+  }
 };

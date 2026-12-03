@@ -10,7 +10,9 @@
 // jogosultság- és irreális-adat védelemmel.
 // =============================================================
 
+import { isNetworkError } from "../lib/errorMessages";
 import { supabase } from "../lib/supabase";
+import { cachePositions, getCachedPositions } from "../lib/vehicleCache";
 
 // A jármű aktuális kilométeróra-állásának frissítése.
 // A vehicles.current_km UPDATE a háttérben aktiválja a Delta-elosztó
@@ -31,6 +33,7 @@ export async function setVehicleOdometer(vehicleId, km) {
 }
 
 // A jármű felszerelt gumijainak pozíciói (CSAK pozíció – vak bevitel).
+// Internet nélkül a készüléken lévő másolat (ha van), hogy a mérés elindítható legyen.
 export async function getMountedPositions(vehicleId) {
   if (!vehicleId) return [];
   const { data, error } = await supabase
@@ -39,13 +42,21 @@ export async function getMountedPositions(vehicleId) {
     .eq("vehicle_id", vehicleId)
     .eq("status", "mounted")
     .not("position", "is", null);
-  if (error) throw error;
+  if (error) {
+    const cached = isNetworkError(error) ? await getCachedPositions(vehicleId) : null;
+    if (cached?.length) return cached;
+    throw error;
+  }
   // Set-be gyűjtjük az egyediség kedvéért; az értékeket SZÁNDÉKOSAN nem hozzuk.
-  return [...new Set((data ?? []).map((r) => r.position))];
+  const positions = [...new Set((data ?? []).map((r) => r.position))];
+  await cachePositions(vehicleId, positions);
+  return positions;
 }
 
 // A teljes mérés mentése. measurements: [{ position, bar, mm }]
-export async function saveInspection(vehicleId, odometer, measurements) {
+// clientId: a mérés egyedi azonosítója – ugyanazzal újraküldve a szerver nem
+// rögzíti kétszer (FIX-88); measuredAt: a telefonon rögzítés ideje (ISO).
+export async function saveInspection(vehicleId, odometer, measurements, { clientId, measuredAt } = {}) {
   const odo = parseInt(odometer, 10);
   if (!Number.isFinite(odo)) {
     throw new Error("Érvénytelen kilométeróra-állás.");
@@ -60,11 +71,22 @@ export async function saveInspection(vehicleId, odometer, measurements) {
     }))
     .filter((m) => m.bar !== "" || m.mm !== "");
 
-  const { data, error } = await supabase.rpc("save_inspection", {
-    p_vehicle_id: vehicleId,
-    p_odometer: odo,
-    p_measurements: payload,
+  const base = { p_vehicle_id: vehicleId, p_odometer: odo, p_measurements: payload };
+  let { data, error } = await supabase.rpc("save_inspection", {
+    ...base,
+    p_client_id: clientId ?? null,
+    p_measured_at: measuredAt ?? null,
   });
-  if (error) throw new Error(error.message || "A mérés mentése sikertelen.");
-  return data; // { saved, odometer }
+  // A szerver még a régi (3 paraméteres) függvényt ismeri → a régi hívás
+  // (átmeneti, amíg a 20261128_inspection_idempotency migráció nincs élesben)
+  if (error?.code === "PGRST202") {
+    ({ data, error } = await supabase.rpc("save_inspection", base));
+  }
+  if (error) {
+    // A kód megőrzése: az offline sor ebből tudja, végleges-e az elutasítás
+    throw Object.assign(new Error(error.message || "A mérés mentése sikertelen."), {
+      code: error.code,
+    });
+  }
+  return data; // { saved, odometer, session_id, duplicate? }
 }

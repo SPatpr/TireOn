@@ -1,4 +1,6 @@
-import i18n from "./i18n";
+// A csomag példányát olvassuk közvetlenül (mint a lib/format, lib/positionLabel):
+// a "./i18n" modulon át futás közben elavult nyelvet kaptunk (FIX-67)
+import i18n from "i18next";
 
 export const ENUM_LABELS = {
   hu: {
@@ -59,8 +61,10 @@ export const ENUM_LABELS = {
 
 // Nyelv-érzékeny ENUM-címke. Az aktív i18n nyelvet olvassa; a useTranslation
 // hookot használó komponensek nyelvváltáskor újrarenderelnek → reaktív.
-export const enumLabel = (category, value) => {
-  const lang = (i18n.language || "hu").slice(0, 2);
+// A komponensek a useTranslation() nyelvét adják át (lng) – így a felirat a
+// hookkal együtt frissül nyelvváltáskor; nélküle a csomag aktuális nyelve.
+export const enumLabel = (category, value, lng) => {
+  const lang = String(lng || i18n.language || "hu").slice(0, 2);
   return (
     ENUM_LABELS[lang]?.[category]?.[value] ??
     ENUM_LABELS.hu?.[category]?.[value] ??

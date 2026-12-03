@@ -3,9 +3,14 @@
 //
 // Elrendezés a referencia-kép alapján:
 //   • Fejléc: avatar + napszak szerinti köszöntés
-//   • Jármű-kártya: a sofőrhöz rendelt jármű (tap → kerekek megtekintése)
-//   • "Utolsó bejelentés" kártya (zöld akcent) – a sofőr utolsó ellenőrzése
-//   • "Következő bejelentés esedékes" kártya (kék akcent) – élő visszaszámláló
+//   • Egy járműnél jármű-kártya (tap → kerekek megtekintése); több járműnél
+//     "Járműveim": a sofőr max. 3 leggyakrabban mért járműve kompakt sorokban
+//     (tap → kerekek; lásd topVehicles). Statisztika gomb itt nincs (user döntése 2026-11-28)
+//   • "Utolsó bejelentés" kártya (zöld akcent) – több járműnél a legutóbbi
+//     bejelentés bármelyik járművén, rendszámmal
+//   • Egy járműnél "Következő bejelentés esedékes" (hány nap van hátra);
+//     több járműnél "Legsürgősebb bejelentések": max. 3 jármű napokban
+//   (user döntése 2026-11-28: a több járműves főoldal az egy járműves mintáját követi)
 //
 // Stílus: a globális Master téma (Employees) – navy háttér (#0A2342),
 // tiszta FEHÉR kártyák, sötét szöveg, radius 20, finom árnyék.
@@ -29,23 +34,47 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { useTranslation } from "react-i18next";
+import { getCompanySettings } from "../api/companyAPI";
 import { getDriverDashboard } from "../api/driverAPI";
 import { getProfile } from "../api/profileApi";
-import { ENUM_LABELS } from "../constans.js";
+import { enumLabel } from "../constans.js";
+import { t as i18nT } from "i18next";
+import {
+  inspectionParams,
+  latestMeasured,
+  mostUrgent,
+  topVehicles,
+  modelName,
+  vehicleIcon,
+  vehicleParams,
+} from "../lib/driverVehicles";
+import { formatDate, formatMonthDay, formatTime, toDate } from "../lib/format";
+import { dueTextKey, intervalDaysOf, nextInspection } from "../lib/inspectionDue";
 import { log } from "../lib/logger";
-
-// Napi bejelentési ütem (a "következő bejelentés" viszonyítási alapja).
-// Business-szabály – ha később konfigurálható lesz, innen jön az érték.
-const REPORT_INTERVAL_MS = 24 * 60 * 60 * 1000;
+import { canViewVehicleStats } from "../lib/permissions";
+import { FONT_SCALE_MAX } from "../lib/fontScale";
 
 const NAVY = "#0A2342";
 const GREEN = "#16a34a";
 const BLUE = "#2563eb";
 
-// Járműtípus → ikon / magyar felirat (a projekt konvenciói szerint)
-const typeIcon = (type) =>
-  type === "car" ? "car" : (type ?? "").startsWith("trailer") ? "truck-trailer" : "truck";
-const typeLabel = (type) => ENUM_LABELS.hu.vehicle_type?.[type] || type || "Jármű";
+// Járműtípus → magyar felirat (a projekt konvenciói szerint)
+// Jármű-állapot (FIX-27): a sofőr lássa, ha a járműve szervizben / üzemen kívül van.
+// A színek a Flotta-lista (TruckListItem) pöttyeivel egyeznek.
+const VEHICLE_STATUS_COLOR = { active: "#16a34a", maintenance: "#d97706", inactive: "#64748b" };
+const StatusLabel = ({ status, style }) => {
+  const { i18n } = useTranslation();
+  return status ? (
+    <View style={[styles.statusRow, style]}>
+      <View style={[styles.statusDot, { backgroundColor: VEHICLE_STATUS_COLOR[status] ?? "#64748b" }]} />
+      <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={[styles.statusText, { color: VEHICLE_STATUS_COLOR[status] ?? "#64748b" }]}>
+        {enumLabel("vehicle_status", status, i18n?.language)}
+      </Text>
+    </View>
+  ) : null;
+};
+
+const typeLabel = (type, lng) => (type ? enumLabel("vehicle_type", type, lng) : i18nT("driverHome.vehicle"));
 
 // Napszak → fordítási kulcs (a szöveget a t() adja a komponensben)
 const greetingKey = () => {
@@ -57,14 +86,21 @@ const greetingKey = () => {
 
 const firstName = (fullName) => (fullName || "").trim().split(/\s+/)[0] || "";
 
+// Sürgősség színei (mint a mérés-választóban: zöld = rendben, sárga = hamarosan, piros = lejárt)
+const DUE_TEXT = { ok: "#15803d", soon: "#b45309", due: "#b45309", overdue: "#b91c1c", never: "#b45309" };
+const DUE_ACCENT = { ok: BLUE, soon: "#f59e0b", due: "#f59e0b", overdue: "#dc2626", never: "#f59e0b" };
+const urgentColor = (v, intervalDays, now) =>
+  v ? DUE_ACCENT[nextInspection({ lastAt: v.lastMeasuredAt, intervalDays, now }).status] : "#cbd5e1";
+
 // ── Két számjegyű padding az időhöz ──
-const pad = (n) => String(n).padStart(2, "0");
 
 const DriverHomeScreen = ({ navigation }) => {
-  const { t } = useTranslation();
+  // lng: a hook nyelve – az enumLabel ezt kapja, így nyelvváltáskor biztosan friss (FIX-67)
+  const { t, i18n } = useTranslation();
+  const lng = i18n?.language;
   const [profile, setProfile] = useState(null);
-  const [vehicle, setVehicle] = useState(null);
-  const [lastInspection, setLastInspection] = useState(null);
+  const [settings, setSettings] = useState(null); // cég-flagek (statisztika láthatósága)
+  const [vehicles, setVehicles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -73,10 +109,22 @@ const DriverHomeScreen = ({ navigation }) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     try {
-      const [prof, dash] = await Promise.all([getProfile(), getDriverDashboard()]);
-      setProfile(prof);
-      setVehicle(dash.vehicle);
-      setLastInspection(dash.lastInspection);
+      // A profil hibája (pl. nincs net) ne akadályozza a jármű megjelenését
+      const [prof, dash] = await Promise.all([
+        getProfile().catch((err) => {
+          log.warn("DriverHome: profil nem töltött be", err);
+          return null;
+        }),
+        getDriverDashboard(),
+      ]);
+      if (prof) {
+        setProfile(prof);
+        // A határidő a cég beállításából jön → megvárjuk (ne villanjon alapérték)
+        const companySettings = await getCompanySettings(prof.company_id ?? null).catch(() => null);
+        if (companySettings) setSettings(companySettings);
+      }
+      // Helyi másolat: nincs benne km és mérési idő → a már betöltött adat marad
+      setVehicles((prev) => (dash.offline && prev.length ? prev : dash.vehicles));
     } catch (err) {
       log.error("DriverHome load error", err);
     } finally {
@@ -92,64 +140,56 @@ const DriverHomeScreen = ({ navigation }) => {
     }, [load])
   );
 
-  // Élő visszaszámláló – másodpercenként frissülő "now"
+  // A határidő napokban változik → elég percenként frissíteni
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
+    const t = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(t);
   }, []);
 
-  // --- Bejelentés-idők számítása ---
-  const lastTs = lastInspection?.measured_at ? new Date(lastInspection.measured_at).getTime() : null;
-  const nextDue = lastTs ? lastTs + REPORT_INTERVAL_MS : now; // ha nincs → esedékes most
-  const remaining = Math.max(0, nextDue - now);
-  const overdue = !lastTs || remaining <= 0;
+  // A kártyán a fő jármű; több járműnél a legutóbbi bejelentés és a
+  // legsürgősebb járművek külön kártyán
+  const multiple = vehicles.length > 1;
+  const vehicle = multiple ? null : (vehicles[0] ?? null);
+  const myVehicles = multiple ? topVehicles(vehicles) : [];
+  const lastSource = multiple ? latestMeasured(vehicles) : vehicle;
+  const urgent = multiple ? mostUrgent(vehicles) : [];
+  // Offline másolatban nincs mérési idő → a bejelentés-kártyák elmaradnak
+  const knowsDates = vehicles[0]?.lastMeasuredAt !== undefined;
+  const canStats = !!settings && canViewVehicleStats(profile?.role, settings);
 
-  const remH = Math.floor(remaining / 3_600_000);
-  const remM = Math.floor((remaining % 3_600_000) / 60_000);
-  const remS = Math.floor((remaining % 60_000) / 1000);
+  // --- Bejelentés-idők: a cég által elvárt ellenőrzési gyakoriságból ---
+  // (a jármű utolsó mérése számít, bárki végezte)
+  const lastDate = toDate(lastSource?.lastMeasuredAt);
+  const lastTs = lastDate ? lastDate.getTime() : null;
+  const intervalDays = intervalDaysOf(settings);
+  const due = nextInspection({ lastAt: lastDate, intervalDays, now });
+  // Több járműnél a zöld/szürke jelzés csak azt mutatja, volt-e már bejelentés
+  const overdue = multiple ? !lastTs : ["never", "due", "overdue"].includes(due.status);
+  const dueColor = overdue || due.status === "soon" ? "#f59e0b" : BLUE;
 
   const lastLabel = (() => {
     if (!lastTs) return null;
     const d = new Date(lastTs);
     const today = new Date();
     const sameDay = d.toDateString() === today.toDateString();
-    const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    if (sameDay) return `Ma, ${time}-kor sikeresen bejelentve`;
-    const dateStr = d.toLocaleDateString("hu-HU", { month: "long", day: "numeric" });
-    return `${dateStr}, ${time}-kor bejelentve`;
+    const time = formatTime(d);
+    if (sameDay) return t("driverHome.reportedToday", { time });
+    return t("driverHome.reportedOn", { date: formatMonthDay(d), time });
   })();
 
-  const openTires = () => {
-    if (!vehicle) return;
-    navigation?.navigate("Tires", {
-      vehicleId: vehicle.id,
-      plateNumber: vehicle.plate_number,
-      vehicleType: vehicle.type,
-      axleCount: vehicle.axle_count,
-      twinWheels: vehicle.twin_wheels ?? false,
-      axleConfig: vehicle.axle_config ?? null,
-      model: [vehicle.brand, vehicle.model].filter(Boolean).join(" ") || null,
-      readOnly: true, // sofőr: saját kamion kerekeinek megtekintése
-    });
+  // Sofőr: a kerekek csak olvasható nézete
+  const openTires = (v) => {
+    if (v) navigation?.navigate("Tires", { ...vehicleParams(v), readOnly: true });
   };
+  const openStats = (v) => navigation?.navigate("VehicleStats", { vehicleId: v.id });
 
-  // Új mérés varázsló indítása a sofőr járművére
-  const startInspection = () => {
-    if (!vehicle) return;
-    navigation?.navigate("NewInspection", {
-      vehicleId: vehicle.id,
-      plateNumber: vehicle.plate_number,
-      vehicleType: vehicle.type,
-      axleCount: vehicle.axle_count,
-      twinWheels: vehicle.twin_wheels ?? false,
-      axleConfig: vehicle.axle_config ?? null,
-      model: [vehicle.brand, vehicle.model].filter(Boolean).join(" ") || null,
-      currentKm: vehicle.current_km ?? null,
-    });
+  // Új mérés varázsló indítása a választott járműre
+  const measure = (v) => {
+    if (v) navigation?.navigate("NewInspection", inspectionParams(v));
   };
 
   const vehicleTitle = vehicle
-    ? `${[vehicle.brand, vehicle.model].filter(Boolean).join(" ") || "Jármű"}${
+    ? `${[vehicle.brand, vehicle.model].filter(Boolean).join(" ") || t("driverHome.vehicle")}${
         vehicle.plate_number ? ` (${vehicle.plate_number})` : ""
       }`
     : null;
@@ -172,7 +212,7 @@ const DriverHomeScreen = ({ navigation }) => {
               <FontAwesome5 name="user" size={22} color="#0A2342" />
             </View>
           )}
-          <Text style={styles.greeting} numberOfLines={2}>
+          <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.greeting} numberOfLines={2}>
             {t("driverHome.greeting", {
               greeting: t(greetingKey()),
               name: firstName(profile?.full_name),
@@ -180,91 +220,184 @@ const DriverHomeScreen = ({ navigation }) => {
           </Text>
         </View>
 
-        {/* ── JÁRMŰ KÁRTYA (tap → kerekek) ── */}
-        <TouchableOpacity
-          style={styles.vehicleCard}
-          activeOpacity={vehicle ? 0.85 : 1}
-          onPress={openTires}
-          disabled={!vehicle}
-        >
-          {loading ? (
-            <ActivityIndicator color={NAVY} style={{ paddingVertical: 24 }} />
-          ) : vehicle ? (
-            <>
-              <View style={styles.vehicleIconBox}>
-                <MaterialCommunityIcons name={typeIcon(vehicle.type)} size={38} color="#ffffff" />
+        {/* ── TÖBB JÁRMŰ: a leggyakrabban mért (max. 3) jármű; tap → kerekek ── */}
+        {multiple && (
+          <View style={[styles.reportCard, styles.noAccent]}>
+            <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.reportLabel}>{t("driverHome.myVehicles")}</Text>
+            {myVehicles.map((v, i) => (
+              <View key={v.id} style={[styles.urgentRow, i > 0 && styles.urgentRowBorder]}>
+                <TouchableOpacity
+                  style={styles.myVehicleMain}
+                  onPress={() => openTires(v)}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityLabel={[v.plate_number, v.status && v.status !== "active" ? enumLabel("vehicle_status", v.status, lng) : null, t("driverHome.viewWheels")].filter(Boolean).join(" – ")}
+                >
+                  <View style={styles.urgentIcon}>
+                    <MaterialCommunityIcons name={vehicleIcon(v.type)} size={20} color="#fff" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.urgentPlate} numberOfLines={1}>{v.plate_number || t("fleet.noPlate")}</Text>
+                    <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.urgentMeta} numberOfLines={1}>
+                      {[typeLabel(v.type, lng), modelName(v)].filter(Boolean).join(" · ")}
+                    </Text>
+                    {/* több járműnél csak az eltérést jelezzük (az „Aktív” zaj lenne) */}
+                    {v.status && v.status !== "active" && <StatusLabel status={v.status} style={{ marginTop: 3 }} />}
+                  </View>
+                  <MaterialCommunityIcons name="tire" size={18} color="#64748b" />
+                  <Ionicons name="chevron-forward" size={16} color="#94a3b8" />
+                </TouchableOpacity>
               </View>
-              <Text style={styles.vehicleTitle}>{vehicleTitle}</Text>
-              <View style={styles.vehicleHintRow}>
-                <MaterialCommunityIcons name="tire" size={15} color="#64748b" />
-                <Text style={styles.vehicleHint}>{typeLabel(vehicle.type)} · {t("driverHome.viewWheels")}</Text>
-                <Ionicons name="chevron-forward" size={15} color="#64748b" />
-              </View>
-            </>
-          ) : (
-            <View style={styles.vehicleEmpty}>
-              <MaterialCommunityIcons name="truck-remove-outline" size={38} color="#94a3b8" />
-              <Text style={styles.vehicleEmptyTitle}>{t("driverHome.noVehicleTitle")}</Text>
-              <Text style={styles.vehicleEmptySub}>{t("driverHome.noVehicleSub")}</Text>
-            </View>
-          )}
-        </TouchableOpacity>
-
-        {/* ── ÚJ MÉRÉS INDÍTÁSA (kiemelt fő CTA) ── */}
-        <TouchableOpacity
-          style={[styles.startBtn, !vehicle && styles.startBtnDisabled]}
-          activeOpacity={0.85}
-          onPress={startInspection}
-          disabled={!vehicle}
-        >
-          <MaterialCommunityIcons name="clipboard-list-outline" size={22} color="#fff" />
-          <Text style={styles.startBtnText}>{t("driverHome.startInspection")}</Text>
-          <MaterialCommunityIcons name="arrow-right" size={20} color="#39e6ff" />
-        </TouchableOpacity>
-
-        {/* ── UTOLSÓ BEJELENTÉS (zöld akcent) ── */}
-        <View style={[styles.reportCard, { borderLeftColor: overdue ? "#cbd5e1" : GREEN }]}>
-          <Text style={styles.reportLabel}>UTOLSÓ BEJELENTÉS</Text>
-          <View style={styles.reportRow}>
-            <View style={[styles.reportIcon, { backgroundColor: overdue ? "#f1f5f9" : "rgba(22,163,74,0.10)" }]}>
-              <MaterialCommunityIcons
-                name={lastTs ? "check-bold" : "clock-alert-outline"}
-                size={22}
-                color={overdue ? "#94a3b8" : GREEN}
-              />
-            </View>
-            <Text style={styles.reportText}>
-              {lastLabel ?? "Még nincs rögzített bejelentés"}
-            </Text>
+            ))}
           </View>
-        </View>
+        )}
 
-        {/* ── KÖVETKEZŐ BEJELENTÉS ESEDÉKES (kék akcent) ── */}
-        <View style={[styles.reportCard, { borderLeftColor: overdue ? "#f59e0b" : BLUE }]}>
-          <Text style={styles.reportLabel}>KÖVETKEZŐ BEJELENTÉS ESEDÉKES</Text>
-
-          {overdue ? (
-            <>
-              <Text style={[styles.countdown, { color: "#b45309" }]}>Esedékes most</Text>
-              <TouchableOpacity style={styles.reportNowBtn} onPress={openTires} disabled={!vehicle} activeOpacity={0.85}>
-                <MaterialCommunityIcons name="clipboard-check-outline" size={18} color="#fff" />
-                <Text style={styles.reportNowText}>Bejelentés indítása</Text>
-              </TouchableOpacity>
-            </>
-          ) : (
-            <>
-              <Text style={styles.countdown}>
-                {pad(remH)}:{pad(remM)}:{pad(remS)}
-              </Text>
-              <View style={styles.reportRow}>
-                <MaterialCommunityIcons name="timer-outline" size={16} color="#64748b" />
-                <Text style={styles.countdownSub}>
-                  {remH > 0 ? `${remH} óra ` : ""}{remM} perc múlva
-                </Text>
+        {/* ── JÁRMŰ KÁRTYA (egy járműnél; tap → kerekek) ── */}
+        {!multiple && (
+          <TouchableOpacity
+            style={styles.vehicleCard}
+            activeOpacity={vehicle ? 0.85 : 1}
+            onPress={() => openTires(vehicle)}
+            disabled={!vehicle}
+          >
+            {loading ? (
+              <ActivityIndicator color={NAVY} style={{ paddingVertical: 24 }} />
+            ) : vehicle ? (
+              <>
+                <View style={styles.vehicleIconBox}>
+                  <MaterialCommunityIcons name={vehicleIcon(vehicle.type)} size={38} color="#ffffff" />
+                </View>
+                <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.vehicleTitle}>{vehicleTitle}</Text>
+                <View style={styles.vehicleHintRow}>
+                  <MaterialCommunityIcons name="tire" size={15} color="#64748b" />
+                  <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.vehicleHint}>{typeLabel(vehicle.type, lng)} · {t("driverHome.viewWheels")}</Text>
+                  <Ionicons name="chevron-forward" size={15} color="#64748b" />
+                </View>
+                <StatusLabel status={vehicle.status} style={{ marginTop: 8, justifyContent: "center" }} />
+              </>
+            ) : (
+              <View style={styles.vehicleEmpty}>
+                <MaterialCommunityIcons name="truck-remove-outline" size={38} color="#94a3b8" />
+                <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.vehicleEmptyTitle}>{t("driverHome.noVehicleTitle")}</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.vehicleEmptySub}>{t("driverHome.noVehicleSub")}</Text>
               </View>
-            </>
-          )}
-        </View>
+            )}
+          </TouchableOpacity>
+        )}
+
+        {/* Az „Új mérés indítása” gomb kikerült (user döntése 2026-11-28): a mérés
+            a menüsor középső Mérés gombjáról indul (több járműnél választóval). */}
+        {/* ── JÁRMŰ STATISZTIKA (A5 – ha a cég engedi a sofőröknek) ── */}
+        {vehicle && canStats && (
+          <TouchableOpacity
+            style={styles.statsBtn}
+            activeOpacity={0.85}
+            onPress={() => openStats(vehicle)}
+            accessibilityRole="button"
+            accessibilityLabel={t("stats.title")}
+          >
+            <MaterialCommunityIcons name="chart-line" size={22} color={NAVY} />
+            <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.statsBtnText}>{t("stats.title")}</Text>
+            <MaterialCommunityIcons name="chevron-right" size={22} color={NAVY} />
+          </TouchableOpacity>
+        )}
+
+        {/* Offline másolatnál nincs mérési idő, ezért ott elmarad */}
+        {(loading || !vehicle || knowsDates) && (
+          <>
+            {/* ── UTOLSÓ BEJELENTÉS (zöld akcent) ── */}
+            <View style={[styles.reportCard, { borderLeftColor: overdue ? "#cbd5e1" : GREEN }]}>
+              <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.reportLabel}>{t("driverHome.lastReport")}</Text>
+              <View style={styles.reportRow}>
+                <View style={[styles.reportIcon, { backgroundColor: overdue ? "#f1f5f9" : "rgba(22,163,74,0.10)" }]}>
+                  <MaterialCommunityIcons
+                    name={lastTs ? "check-bold" : "clock-alert-outline"}
+                    size={22}
+                    color={overdue ? "#94a3b8" : GREEN}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.reportText}>
+                    {lastLabel ?? t("driverHome.noReportYet")}
+                  </Text>
+                  {multiple && lastTs && !!lastSource?.plate_number && (
+                    <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.reportSub}>{lastSource.plate_number}</Text>
+                  )}
+                </View>
+              </View>
+            </View>
+
+            {/* ── TÖBB JÁRMŰ: a legsürgősebb (max. 3) bejelentés, tap → mérés ── */}
+            {multiple && (
+              <View style={[styles.reportCard, { borderLeftColor: urgentColor(urgent[0], intervalDays, now) }]}>
+                <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.reportLabel}>{t("driverHome.urgentTitle")}</Text>
+                {urgent.map((v, i) => {
+                  const d = nextInspection({ lastAt: v.lastMeasuredAt, intervalDays, now });
+                  return (
+                    <TouchableOpacity
+                      key={v.id}
+                      style={[styles.urgentRow, i > 0 && styles.urgentRowBorder]}
+                      onPress={() => measure(v)}
+                      activeOpacity={0.7}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${v.plate_number ?? ""} – ${t(`driverHome.due.${dueTextKey(d.status)}`, { n: d.days })}`}
+                    >
+                      <View style={styles.urgentIcon}>
+                        <MaterialCommunityIcons name={vehicleIcon(v.type)} size={20} color="#fff" />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.urgentPlate} numberOfLines={1}>{v.plate_number || t("fleet.noPlate")}</Text>
+                        <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.urgentMeta} numberOfLines={1}>
+                          {d.dueAt ? formatDate(d.dueAt) : t("driverHome.neverMeasured")}
+                        </Text>
+                      </View>
+                      <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={[styles.urgentDue, { color: DUE_TEXT[d.status] }]}>
+                        {t(`driverHome.due.${dueTextKey(d.status)}`, { n: d.days })}
+                      </Text>
+                      <Ionicons name="chevron-forward" size={16} color="#94a3b8" />
+                    </TouchableOpacity>
+                  );
+                })}
+                {!urgent.length && <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.urgentMeta}>{t("driverHome.noWheels")}</Text>}
+                <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.intervalHint}>{t("driverHome.due.interval", { n: intervalDays })}</Text>
+              </View>
+            )}
+
+            {/* ── KÖVETKEZŐ BEJELENTÉS ESEDÉKES (egy járműnél, kék akcent) ── */}
+            {!multiple && (
+              <View style={[styles.reportCard, { borderLeftColor: loading ? "#cbd5e1" : dueColor }]}>
+                <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.reportLabel}>{t("driverHome.nextReport")}</Text>
+
+                {loading && !lastTs ? (
+                  <ActivityIndicator color={NAVY} style={{ paddingVertical: 12 }} />
+                ) : overdue ? (
+                  <>
+                    <Text maxFontSizeMultiplier={FONT_SCALE_MAX} numberOfLines={1} adjustsFontSizeToFit style={[styles.countdown, { color: "#b45309" }]}>
+                      {t(`driverHome.due.${dueTextKey(due.status)}`, { n: due.days })}
+                    </Text>
+                    <TouchableOpacity style={styles.reportNowBtn} onPress={() => measure(vehicle)} disabled={!vehicle} activeOpacity={0.85}>
+                      <MaterialCommunityIcons name="clipboard-check-outline" size={18} color="#fff" />
+                      <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.reportNowText}>{t("driverHome.startReport")}</Text>
+                    </TouchableOpacity>
+                  </>
+                ) : (
+                  <>
+                    <Text maxFontSizeMultiplier={FONT_SCALE_MAX} numberOfLines={1} adjustsFontSizeToFit style={[styles.countdown, due.status === "soon" && { color: "#b45309" }]}>
+                      {t(`driverHome.due.${dueTextKey(due.status)}`, { n: due.days })}
+                    </Text>
+                    <View style={styles.reportRow}>
+                      <MaterialCommunityIcons name="timer-outline" size={16} color="#64748b" />
+                      <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.countdownSub}>
+                        {t("driverHome.due.date", { date: formatDate(due.dueAt) })}
+                      </Text>
+                    </View>
+                  </>
+                )}
+                <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.intervalHint}>{t("driverHome.due.interval", { n: intervalDays })}</Text>
+              </View>
+            )}
+          </>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -317,26 +450,21 @@ const styles = StyleSheet.create({
   vehicleTitle: { fontSize: 19, fontWeight: "800", color: NAVY, letterSpacing: 0.3, textAlign: "center" },
   vehicleHintRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 8 },
   vehicleHint: { fontSize: 13, color: "#64748b", fontWeight: "600" },
-  // Új mérés – kiemelt fő CTA (sötét felületen a FAB-tónus, hogy kiemelkedjen)
-  startBtn: {
+  statusRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  statusDot: { width: 8, height: 8, borderRadius: 4 },
+  statusText: { fontSize: 13, fontWeight: "700" },
+  statsBtn: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    gap: 10,
-    backgroundColor: "#1e3a5f",
-    height: 56,
-    borderRadius: 16,
+    gap: 12,
+    backgroundColor: "#ffffff",
+    borderRadius: 15,
+    padding: 15,
+    minHeight: 52,
     marginBottom: 16,
-    borderWidth: 1,
-    borderColor: "rgba(57,230,255,0.35)",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 6,
-    elevation: 5,
+    ...CARD_SHADOW,
   },
-  startBtnDisabled: { opacity: 0.5 },
-  startBtnText: { color: "#fff", fontSize: 16.5, fontWeight: "800", letterSpacing: 0.3 },
+  statsBtnText: { flex: 1, fontSize: 16, fontWeight: "700", color: NAVY },
   vehicleEmpty: { alignItems: "center", paddingVertical: 6, gap: 4 },
   vehicleEmptyTitle: { fontSize: 16, fontWeight: "700", color: NAVY, marginTop: 8 },
   vehicleEmptySub: { fontSize: 13, color: "#94a3b8", textAlign: "center" },
@@ -378,6 +506,25 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   countdownSub: { fontSize: 14, color: "#64748b", fontWeight: "600" },
+  intervalHint: { color: "#64748b", fontSize: 12.5, marginTop: 10 },
+  reportSub: { fontSize: 13, color: "#64748b", fontWeight: "600", marginTop: 2 },
+
+  // Legsürgősebb bejelentések (több jármű)
+  urgentRow: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 10, minHeight: 52 },
+  urgentRowBorder: { borderTopWidth: 1, borderTopColor: "#eef2f7" },
+  urgentIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: NAVY,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  urgentPlate: { fontSize: 16, fontWeight: "800", color: NAVY, letterSpacing: 0.3 },
+  urgentMeta: { fontSize: 12.5, color: "#64748b", fontWeight: "600", marginTop: 2 },
+  noAccent: { borderLeftWidth: 0 },
+  myVehicleMain: { flex: 1, flexDirection: "row", alignItems: "center", gap: 12 },
+  urgentDue: { fontSize: 15, fontWeight: "800", textAlign: "right" },
   reportNowBtn: {
     flexDirection: "row",
     alignItems: "center",

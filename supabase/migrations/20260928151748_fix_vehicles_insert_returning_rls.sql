@@ -3,7 +3,7 @@
 --
 -- Alkalmazva: 2026-09-28 (Supabase MCP, migration: fix_vehicles_insert_returning_rls)
 --
--- HIBA: a 20260903_role_layers.sql óta a tulajdonos sem tudott járművet
+-- HIBA: a 20260903082031_role_layers.sql óta a tulajdonos sem tudott járművet
 -- felvenni. A sima INSERT átment, de az INSERT ... RETURNING (amit a
 -- supabase-js .insert().select() küld) elbukott.
 --

@@ -19,19 +19,20 @@ import {
   View,
 } from "react-native";
 import BottomSheet from "./BottomSheet";
+import { useTranslation } from "react-i18next";
 
 const OPTIONS = [
   {
     key: "stock",
     icon: "warehouse",
-    title: "Választás a raktárból",
-    subtitle: "Felszerelés egy meglévő, raktáron lévő gumiból",
+    title: "tireSheet.fromStock",
+    subtitle: "tireSheet.fromStockSub",
   },
   {
     key: "new",
     icon: "plus-circle-outline",
-    title: "Új kerék hozzáadása",
-    subtitle: "Új gumi regisztrálása erre a pozícióra",
+    title: "tireSheet.addNew",
+    subtitle: "tireSheet.addNewSub",
   },
 ];
 
@@ -43,6 +44,7 @@ const EmptyTireActionModal = ({
   onAddNew,
   onClose,
 }) => {
+  const { t } = useTranslation();
   const handle = (key) => {
     if (key === "stock") onChooseFromStock?.();
     else onAddNew?.();
@@ -57,7 +59,7 @@ const EmptyTireActionModal = ({
               <Text style={styles.posBadgeText}>{position}</Text>
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.title}>Üres pozíció</Text>
+              <Text style={styles.title}>{t("tireSheet.emptyPos")}</Text>
               {positionLabel ? (
                 <Text style={styles.subtitle}>{positionLabel}</Text>
               ) : null}
@@ -79,8 +81,8 @@ const EmptyTireActionModal = ({
                 <MaterialCommunityIcons name={opt.icon} size={24} color="#0A2342" />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={styles.optionTitle}>{opt.title}</Text>
-                <Text style={styles.optionSubtitle}>{opt.subtitle}</Text>
+                <Text style={styles.optionTitle}>{t(opt.title)}</Text>
+                <Text style={styles.optionSubtitle}>{t(opt.subtitle)}</Text>
               </View>
               <MaterialCommunityIcons name="chevron-right" size={24} color="#94a3b8" />
             </TouchableOpacity>

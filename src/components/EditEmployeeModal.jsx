@@ -13,26 +13,15 @@ import {
 import { IconButton, Text } from "react-native-paper";
 import { useTranslation } from "react-i18next";
 import { enumLabel } from "../constans.js";
+import { assignedVehicles, vehicleIcon } from "../lib/driverVehicles";
 import { assignableRoles } from "../lib/permissions";
 import Dropdown from "./Dropdown";
+import { CONTENT_MAX_WIDTH } from "../theme/layout";
 
-const getAssignedVehicle = (employee) => {
-  if (!employee) return null;
-  if (employee.driver_vehicles?.length > 0) {
-    const rel = employee.driver_vehicles[0];
-    return rel.vehicles || rel.vehicle || null;
-  }
-  if (Array.isArray(employee.vehicles) && employee.vehicles.length > 0) return employee.vehicles[0];
-  if (employee.vehicles && !Array.isArray(employee.vehicles)) return employee.vehicles;
-  return null;
-};
-
-// Járműtípus → ikon / magyar felirat
-const typeIcon = (type) =>
-  type === "car" ? "car" : (type ?? "").startsWith("trailer") ? "truck-trailer" : "truck";
-
-const EditEmployeeModal = ({ visible, onClose, employee, onSave, onDelete, currentUserRole = null }) => {
-  const { t } = useTranslation();
+const EditEmployeeModal = ({ visible, onClose, employee, onSave, onSetActive, currentUserRole = null }) => {
+  // lng: a hook nyelve – az enumLabel ezt kapja, így nyelvváltáskor biztosan friss (FIX-67)
+  const { t, i18n } = useTranslation();
+  const lng = i18n?.language;
   const [formData, setFormData] = useState({
     phone_number: "",
     role: "",
@@ -59,15 +48,21 @@ const EditEmployeeModal = ({ visible, onClose, employee, onSave, onDelete, curre
     });
   };
 
-  // Törlés megerősítő Alerttel
-  const handleDelete = () => {
+  // Inaktiválás / újraaktiválás megerősítő Alerttel (törlés helyett, FIX-49)
+  const isInactive = employee?.status === "inactive";
+  const handleToggleActive = () => {
     if (!employee) return;
+    const name = employee.full_name || t("staff.deleteEmployeeFallbackName");
     Alert.alert(
-      t("staff.deleteEmployee"),
-      t("staff.deleteEmployeeBody", { name: employee.full_name || t("staff.deleteEmployeeFallbackName") }),
+      t(isInactive ? "staff.reactivateTitle" : "staff.deactivateTitle"),
+      t(isInactive ? "staff.reactivateBody" : "staff.deactivateBody", { name }),
       [
         { text: t("common.cancel"), style: "cancel" },
-        { text: t("common.delete"), style: "destructive", onPress: () => onDelete?.(employee.id) },
+        {
+          text: t(isInactive ? "staff.reactivate" : "staff.deactivate"),
+          style: isInactive ? "default" : "destructive",
+          onPress: () => onSetActive?.(employee.id, isInactive),
+        },
       ],
     );
   };
@@ -82,7 +77,7 @@ const EditEmployeeModal = ({ visible, onClose, employee, onSave, onDelete, curre
       <View style={styles.overlay}>
         <View style={styles.modalContainer}>
           {/* PROFILKÉP (Avatar) - A kártya tetején középen */}
-          <View style={styles.avatarOuterWrapper}>
+          <View style={styles.avatarOuterWrapper} pointerEvents="none">
             <View style={styles.avatarCircle}>
               {employee?.avatar_url ? (
                 <Image
@@ -94,15 +89,6 @@ const EditEmployeeModal = ({ visible, onClose, employee, onSave, onDelete, curre
               )}
             </View>
           </View>
-
-          {/* BEZÁRÁS GOMB (X) */}
-          <IconButton
-            icon="close"
-            size={24}
-            onPress={onClose}
-            style={styles.closeButton}
-            iconColor="#64748b"
-          />
 
           <ScrollView
             contentContainerStyle={styles.scrollContent}
@@ -155,29 +141,29 @@ const EditEmployeeModal = ({ visible, onClose, employee, onSave, onDelete, curre
                       ...assignableRoles(currentUserRole),
                       ...(formData.role ? [formData.role] : []),
                     ]),
-                  ].map((key) => ({ label: enumLabel("user_role", key), value: key }))}
+                  ].map((key) => ({ label: enumLabel("user_role", key, lng), value: key }))}
                 />
               </View>
 
               {(() => {
-                const truck = getAssignedVehicle(employee);
-                if (truck?.model || truck?.plate_number) {
-                  return (
-                    <View style={styles.truckCard}>
+                const list = assignedVehicles(employee);
+                if (list.length) {
+                  return list.map((v, i) => (
+                    <View key={v.id ?? i} style={styles.truckCard}>
                       <View style={styles.truckIconBox}>
-                        <MaterialCommunityIcons name={typeIcon(truck.type)} size={24} color="#0A2342" />
+                        <MaterialCommunityIcons name={vehicleIcon(v.type)} size={24} color="#0A2342" />
                       </View>
                       <View style={{ flex: 1 }}>
                         <Text style={styles.truckPlate}>
-                          {truck.plate_number || truck.plate || t("fleet.noPlate")}
+                          {v.plate_number || v.plate || t("fleet.noPlate")}
                         </Text>
                         <Text style={styles.truckMeta}>
-                          {enumLabel("vehicle_type", truck.type) || t("staff.unknownType")}
-                          {truck.model ? ` · ${truck.model}` : ""}
+                          {enumLabel("vehicle_type", v.type, lng) || t("staff.unknownType")}
+                          {v.model ? ` · ${v.model}` : ""}
                         </Text>
                       </View>
                     </View>
-                  );
+                  ));
                 }
                 if (formData.role === "driver") {
                   return <Text style={styles.noTruckText}>{t("staff.noVehicle")}</Text>;
@@ -191,12 +177,35 @@ const EditEmployeeModal = ({ visible, onClose, employee, onSave, onDelete, curre
               <Text style={styles.saveBtnText}>{t("common.save")}</Text>
             </TouchableOpacity>
 
-            {/* ALKALMAZOTT TÖRLÉSE */}
-            <TouchableOpacity style={styles.deleteBtn} onPress={handleDelete} activeOpacity={0.8}>
-              <MaterialCommunityIcons name="trash-can-outline" size={18} color="#ef4444" />
-              <Text style={styles.deleteBtnText}>{t("staff.deleteEmployee")}</Text>
+            {/* INAKTIVÁLÁS / ÚJRAAKTIVÁLÁS */}
+            {isInactive && <Text style={styles.inactiveHint}>{t("staff.inactiveHint")}</Text>}
+            <TouchableOpacity
+              style={[styles.deleteBtn, isInactive && styles.reactivateBtn]}
+              onPress={handleToggleActive}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+            >
+              <MaterialCommunityIcons
+                name={isInactive ? "account-check-outline" : "account-off-outline"}
+                size={18}
+                color={isInactive ? "#16a34a" : "#ef4444"}
+              />
+              <Text style={[styles.deleteBtnText, isInactive && styles.reactivateBtnText]}>
+                {t(isInactive ? "staff.reactivate" : "staff.deactivate")}
+              </Text>
             </TouchableOpacity>
           </ScrollView>
+
+          {/* Az ikon teljes szélességű sávja és a ScrollView is rátakarhat (a Paper
+              IconButton zIndex-e nem érvényesül): a sáv átengedi az érintést, a
+              gomb pedig a ScrollView UTÁN áll. BEZÁRÁS GOMB (X) */}
+          <IconButton
+            icon="close"
+            size={24}
+            onPress={onClose}
+            style={styles.closeButton}
+            iconColor="#64748b"
+          />
         </View>
       </View>
     </Modal>
@@ -211,9 +220,13 @@ const styles = StyleSheet.create({
     padding: 20,
   },
   modalContainer: {
+    width: "100%",
+    maxWidth: CONTENT_MAX_WIDTH, // FIX-68: tableten középen, max. 640 pt
+    alignSelf: "center",
     backgroundColor: "white",
     borderRadius: 30,
     paddingTop: 40,
+    maxHeight: "88%", // több járműnél a tartalom görgethető
     position: "relative",
   },
   avatarOuterWrapper: {
@@ -371,6 +384,9 @@ const styles = StyleSheet.create({
     marginTop: 12,
   },
   deleteBtnText: { color: "#ef4444", fontSize: 16, fontWeight: "700" },
+  reactivateBtn: { borderColor: "#16a34a", backgroundColor: "rgba(22,163,74,0.08)" },
+  reactivateBtnText: { color: "#16a34a" },
+  inactiveHint: { color: "#64748b", fontSize: 13, textAlign: "center", marginTop: 14 },
 });
 
 export default EditEmployeeModal;

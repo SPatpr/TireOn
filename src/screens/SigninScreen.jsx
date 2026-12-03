@@ -1,12 +1,13 @@
-import { Feather, FontAwesome } from "@expo/vector-icons";
+import { Feather } from "@expo/vector-icons";
 import { useFocusEffect } from "@react-navigation/native";
 import { LinearGradient } from "expo-linear-gradient";
-import React, { useCallback, useRef } from "react";
+import React, { useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import {
     Keyboard,
     KeyboardAvoidingView,
     Platform,
+    ScrollView,
     StatusBar,
     StyleSheet,
     Text,
@@ -15,17 +16,29 @@ import {
     TouchableWithoutFeedback,
     View,
 } from "react-native";
+import { useAndroidKeyboardPadding } from "../lib/useKeyboardHeight";
 import * as Animatable from "react-native-animatable";
 import { resetPassword, SignIn } from "../api/authAPI";
 import { useToast } from "../components/ToastProvider";
+import { isValidEmail, normalizeEmail } from "../lib/email";
 import { friendlyMessage } from "../lib/errorMessages";
-
-const isValidEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
 const SignInScreen = ({ navigation }) => {
   const { t } = useTranslation();
+  // Androidon (edge-to-edge) a rendszer nem méretezi át az ablakot → saját emelés (FIX-69)
+  const androidKeyboard = useAndroidKeyboardPadding();
   const toast = useToast();
   const viewRef = useRef(null);
+  const passwordRef = useRef(null);
+  // Billentyűzet megjelenésekor az űrlap aljára görgetünk, hogy a
+  // Bejelentkezés gomb a billentyűzet fölött látsszon (FIX-69)
+  const formScrollRef = useRef(null);
+  useEffect(() => {
+    const sub = Keyboard.addListener("keyboardDidShow", () =>
+      formScrollRef.current?.scrollToEnd?.({ animated: true }),
+    );
+    return () => sub.remove();
+  }, []);
   const [loading, setLoading] = React.useState(false);
 
   const [data, setData] = React.useState({
@@ -50,7 +63,7 @@ const SignInScreen = ({ navigation }) => {
 
     setLoading(true);
     try {
-      await SignIn({ email: data.email, password: data.password });
+      await SignIn({ email: normalizeEmail(data.email), password: data.password });
     } catch (err) {
       toast.error(friendlyMessage(err, "auth.signIn"));
     } finally {
@@ -65,7 +78,7 @@ const SignInScreen = ({ navigation }) => {
       return;
     }
     try {
-      await resetPassword(data.email);
+      await resetPassword(normalizeEmail(data.email));
       toast.success(t("auth.resetSent"));
     } catch (err) {
       toast.error(friendlyMessage(err, "auth.resetPassword"));
@@ -93,7 +106,7 @@ const SignInScreen = ({ navigation }) => {
 
   return (
     <KeyboardAvoidingView
-      style={styles.container}
+      style={[styles.container, { paddingBottom: androidKeyboard }]}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
       <StatusBar backgroundColor="#0A2342" barStyle="light-content" />
@@ -120,6 +133,14 @@ const SignInScreen = ({ navigation }) => {
           },
         ]}
       >
+        {/* FIX-69: kis kijelzőn (iPhone SE) a billentyűzet mellett is elérhető
+            maradjon a Bejelentkezés gomb – az űrlap görgethető */}
+        <ScrollView
+          ref={formScrollRef}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={{ paddingBottom: 24 }}
+        >
         <Text
           style={[
             styles.text_footer,
@@ -131,13 +152,16 @@ const SignInScreen = ({ navigation }) => {
           {t("auth.emailLabel")}
         </Text>
         <View style={styles.action}>
-          <FontAwesome name="mail" color="#0A2342" size={20} />
+          <Feather name="mail" color="#0A2342" size={20} />
           <TextInput
             placeholder={t("auth.emailPlaceholder")}
             placeholderTextColor="#666666"
             style={styles.textInput}
             autoCapitalize="none"
             keyboardType="email-address"
+            returnKeyType="next"
+            onSubmitEditing={() => passwordRef.current?.focus()}
+            blurOnSubmit={false}
             onChangeText={(val) => textInputChange(val, "email")}
           />
         </View>
@@ -158,9 +182,12 @@ const SignInScreen = ({ navigation }) => {
           <TextInput
             placeholder={t("auth.passwordPlaceholder")}
             placeholderTextColor="#666666"
+            ref={passwordRef}
             secureTextEntry={data.secureTextEntry}
             style={styles.textInput}
             autoCapitalize="none"
+            returnKeyType="go"
+            onSubmitEditing={handleRegister}
             onChangeText={(val) => textInputChange(val, "password")}
           />
           <TouchableOpacity onPress={updateSecureTextEntry}>
@@ -214,6 +241,7 @@ const SignInScreen = ({ navigation }) => {
             </Text>
           </TouchableOpacity>
         </View>
+        </ScrollView>
       </Animatable.View>
         </View>
       </TouchableWithoutFeedback>

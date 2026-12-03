@@ -30,6 +30,8 @@ import {
   ACC, getTireDisplayStatus, LINE, LW, SOFT,
   TireCapsule, TireSVG, TireTouchOverlays,
 } from "./blueprintCore";
+import { t as i18nT } from "i18next";
+import { positionLabel } from "../../../lib/positionLabel";
 
 const TH = 58; // kerékmagasság (a blueprintCore-ral egyező – Y-középre igazítás)
 
@@ -131,15 +133,15 @@ export const getTrailerLayout = (spec = 2, legacyTwin = false) => {
       // Oldalanként 2 kerék: külső (outer) és belső (inner).
       // A kapszulák egymás alá kerülnek, különben fednék egymást.
       const defs = [
-        [`T${idx}_LO`, X_TWIN.LO, 4, y - 20, `Bal ${idx}. tengely · külső`],
-        [`T${idx}_LI`, X_TWIN.LI, 4, y + 2, `Bal ${idx}. tengely · belső`],
-        [`T${idx}_RI`, X_TWIN.RI, 400, y - 20, `Jobb ${idx}. tengely · belső`],
-        [`T${idx}_RO`, X_TWIN.RO, 400, y + 2, `Jobb ${idx}. tengely · külső`],
+        [`T${idx}_LO`, X_TWIN.LO, 4, y - 20],
+        [`T${idx}_LI`, X_TWIN.LI, 4, y + 2],
+        [`T${idx}_RI`, X_TWIN.RI, 400, y - 20],
+        [`T${idx}_RO`, X_TWIN.RO, 400, y + 2],
       ];
-      defs.forEach(([id, x, capX, capY, label]) => {
+      defs.forEach(([id, x, capX, capY]) => {
         positions[id] = { x, y: wheelY };
         capsules[id] = { x: capX, y: capY };
-        labels[id] = label;
+        labels[id] = positionLabel(id);
       });
     } else {
       const L = `T${idx}_L`;
@@ -148,8 +150,8 @@ export const getTrailerLayout = (spec = 2, legacyTwin = false) => {
       positions[R] = { x: X_SINGLE.R, y: wheelY };
       capsules[L] = { x: 4, y: y - 9 };
       capsules[R] = { x: 400, y: y - 9 };
-      labels[L] = `Bal ${idx}. tengely`;
-      labels[R] = `Jobb ${idx}. tengely`;
+      labels[L] = positionLabel(L);
+      labels[R] = positionLabel(R);
     }
   });
 
@@ -181,9 +183,9 @@ export const getTrailerDemo = (spec = 2, legacyTwin = false) => {
 export const trailerTypeLabel = (spec = 2, legacyTwin = false) => {
   const { n, axleTwin } = getTrailerLayout(spec, legacyTwin);
   const wheels = axleTwin.reduce((s, t) => s + (t ? 4 : 2), 0);
-  if (axleTwin.every((t) => t)) return `Pótkocsi · ${n} Tengely · Ikerkerék`;
-  if (axleTwin.some((t) => t)) return `Pótkocsi · ${n} Tengely · Vegyes (${wheels} kerék)`;
-  return `Pótkocsi · ${n} Tengely`;
+  if (axleTwin.every((t) => t)) return i18nT("tires.typeTrailerTwin", { n });
+  if (axleTwin.some((t) => t)) return i18nT("tires.typeTrailerMixed", { n, wheels });
+  return i18nT("tires.typeTrailer", { n });
 };
 
 const TrailerBlueprint = ({

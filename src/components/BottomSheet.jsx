@@ -25,6 +25,7 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { CONTENT_MAX_WIDTH } from "../theme/layout";
 
 const BottomSheet = ({
   visible,
@@ -70,8 +71,11 @@ export default BottomSheet;
 
 const styles = StyleSheet.create({
   flex: { flex: 1, justifyContent: "flex-end" },
-  scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0,8,20,0.6)" },
+  scrim: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(0,8,20,0.6)" },
   sheet: {
+    width: "100%",
+    maxWidth: CONTENT_MAX_WIDTH, // FIX-68: tableten középen, max. 640 pt
+    alignSelf: "center",
     backgroundColor: "#fff",
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,

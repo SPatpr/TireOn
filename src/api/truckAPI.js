@@ -41,13 +41,10 @@ export const createVehicle = async (vehicleData) => {
       .select()
       .single();
 
-    if (error) {
-      // Ha a hiba oka a rendszám ütközés (ha van UNIQUE constraint)
-      if (error.code === "23505") {
-        throw new Error("Ezzel a rendszámmal már létezik jármű a rendszerben!");
-      }
-      throw error;
-    }
+    // Rendszám-ütközés (vehicles_company_plate_uniq, cégen belül, FIX-60):
+    // a kód és a megszorítás neve megmarad, a magyar szöveget a
+    // friendlyMessage adja a megjelenítésnél.
+    if (error) throw error;
 
     return data; // Visszaadjuk az elmentett járművet
   } catch (error) {
@@ -157,8 +154,10 @@ export const updateVehicle = async (vehicleId, updateData) => {
 
 // =============================================================
 // JÁRMŰ TÖRLÉSE
-// A vehicles sor törlése. A függőségeket a DB ON DELETE CASCADE kezeli:
-//   tires, driver_vehicles, inspections, tire_history → automatikusan törlődik.
+// A vehicles sor törlése (FIX-62). Az adatbázis gondoskodik a többiről:
+//   • a felszerelt abroncsok raktárba kerülnek (trg_unmount_tires_before_vehicle_delete),
+//   • a mérések és az abroncs-előzmények megmaradnak (vehicle_id → NULL),
+//   • a sofőr-hozzárendelések törlődnek.
 // =============================================================
 export const deleteVehicle = async (vehicleId) => {
   try {

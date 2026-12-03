@@ -1,10 +1,12 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useTranslation } from "react-i18next";
-import { useEffect, useState } from "react";
+import { useFocusEffect } from "@react-navigation/native";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   FlatList,
+  RefreshControl,
   StyleSheet,
   Text,
   TextInput,
@@ -23,9 +25,13 @@ import { createVehicle, deleteVehicle, getVehicles, updateVehicle } from "../api
 import AddTruckModal from "../components/AddTruckModal";
 import EditVehicleModal from "../components/EditVehicleModal";
 import TruckListItem from "../components/TruckListItem";
-import { canAddVehicle, canViewWarehouse, DEFAULT_COMPANY_SETTINGS, isDriver } from "../lib/permissions";
+import {
+  canAddVehicle, canViewVehicleStats, canViewWarehouse, DEFAULT_COMPANY_SETTINGS, isDriver,
+} from "../lib/permissions";
 import { friendlyMessage } from "../lib/errorMessages";
 import { log } from "../lib/logger";
+import { FONT_SCALE_MAX } from "../lib/fontScale";
+import { matchesQuery } from "../lib/search";
 
 const TruckScreen = ({ navigation, route }) => {
   const { t } = useTranslation();
@@ -40,6 +46,7 @@ const TruckScreen = ({ navigation, route }) => {
   const [vehicles, setVehicles] = useState([]);
   const [drivers, setDrivers] = useState([]); // Sofőrök listája a Many-to-Many modalhoz
   const [vehiclesLoading, setVehiclesLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState(""); // rendszám / gyártó / modell kereső
 
   // --- MODAL ÁLLAPOTOK ---
@@ -63,17 +70,6 @@ const TruckScreen = ({ navigation, route }) => {
             .then(setSettings)
             .catch(() => {});
 
-          // A cégvezetés (admin / manager / OWNER) számára letöltjük a sofőröket
-          // a jármű–sofőr hozzárendeléshez. (Az owner korábban kimaradt, ezért
-          // volt üres a "Sofőrök hozzárendelése" lista.)
-          if (["admin", "manager", "owner"].includes(profile.role)) {
-            const employeeList = await getEmployees();
-            // Csak a driver szerepkörű embereket engedjük a listába
-            const onlyDrivers = employeeList.filter(
-              (emp) => emp.role === "driver",
-            );
-            setDrivers(onlyDrivers);
-          }
         }
       } catch (error) {
         log.error("Hiba az inicializálás során", error);
@@ -86,9 +82,10 @@ const TruckScreen = ({ navigation, route }) => {
   }, []);
 
   // --- 2. LÉPÉS: FLOTTA ADATOK BETÖLTÉSE ---
-  const loadVehicles = async () => {
+  // silent: a meglévő lista látszik, nincs teljes képernyős töltésjelző
+  const loadVehicles = async ({ silent = false } = {}) => {
     try {
-      setVehiclesLoading(true);
+      if (!silent) setVehiclesLoading(true);
       const data = await getVehicles();
       setVehicles(data);
     } catch (error) {
@@ -98,11 +95,37 @@ const TruckScreen = ({ navigation, route }) => {
     }
   };
 
-  useEffect(() => {
-    if (!authLoading && userRole) {
-      loadVehicles();
+  // A jármű–sofőr hozzárendeléshez a cégvezetés (admin / manager / owner) a
+  // sofőrlistát is megkapja. Csak az AKTÍV sofőrök: inaktív munkatárshoz nem
+  // rendelhető jármű (FIX-49). Fókuszáláskor is frissül, hogy egy közben
+  // inaktivált sofőr ne maradjon a listában.
+  const loadDrivers = async () => {
+    if (!["admin", "manager", "owner"].includes(userRole)) return;
+    try {
+      const employeeList = await getEmployees();
+      setDrivers(employeeList.filter((emp) => emp.role === "driver" && emp.status !== "inactive"));
+    } catch (error) {
+      log.error("Hiba a sofőrök betöltésekor", error);
     }
-  }, [authLoading, userRole]);
+  };
+
+  // Minden fókuszáláskor frissítünk (más eszközön történt módosítás is látszódjon);
+  // töltésjelző csak a legelső betöltésnél
+  const loadedOnce = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (authLoading || !userRole) return;
+      loadVehicles({ silent: loadedOnce.current });
+      loadDrivers();
+      loadedOnce.current = true;
+    }, [authLoading, userRole])
+  );
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    await Promise.all([loadVehicles({ silent: true }), loadDrivers()]);
+    setRefreshing(false);
+  };
 
   // --- 3. MŰVELETEK (MŰKÖDŐ FUNKCIÓK) ---
 
@@ -179,14 +202,7 @@ const TruckScreen = ({ navigation, route }) => {
   const showAddVehicleButton = canAddVehicle(userRole, settings);
 
   // Kereső-szűrés (rendszám / gyártó / modell)
-  const q = search.trim().toLowerCase();
-  const filteredVehicles = q
-    ? vehicles.filter((v) =>
-        [v.plate_number, v.brand, v.model]
-          .filter(Boolean)
-          .some((f) => String(f).toLowerCase().includes(q))
-      )
-    : vehicles;
+  const filteredVehicles = vehicles.filter((v) => matchesQuery(search, [v.plate_number, v.brand, v.model]));
 
   // Kerekek kezelése gomb átirányítása
   const handleNavigateToTires = (vehicle) => {
@@ -208,12 +224,20 @@ const TruckScreen = ({ navigation, route }) => {
     }
   };
 
+  // Statisztika gomb: a modal bezárási animációja után navigálunk
+  // (a Modal "slide" animációja ~250 ms; iOS-en az onDismiss nem minden
+  // esetben fut le, ezért időzítővel)
+  const handleNavigateToStats = (vehicle) => {
+    setEditModalVisible(false);
+    setTimeout(() => navigation?.navigate("VehicleStats", { vehicleId: vehicle.id }), 250);
+  };
+
   // --- 4. RENDERING: Amíg az Auth ellenőriz ---
   if (authLoading) {
     return (
       <SafeAreaView style={[styles.container, styles.centerContainer]}>
         <ActivityIndicator size="large" color="#ffffff" />
-        <Text style={{ color: "white", marginTop: 10 }}>
+        <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={{ color: "white", marginTop: 10 }}>
           {t("fleet.checkingProfile")}
         </Text>
       </SafeAreaView>
@@ -230,8 +254,8 @@ const TruckScreen = ({ navigation, route }) => {
           </TouchableOpacity>
         )}
         <View style={{ flex: 1 }}>
-          <Text style={styles.headerTitle}>{t("fleet.title")}</Text>
-          <Text style={styles.headerSubtitle}>
+          <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.headerTitle}>{t("fleet.title")}</Text>
+          <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.headerSubtitle}>
             {t("fleet.subtitle")}
           </Text>
         </View>
@@ -248,8 +272,8 @@ const TruckScreen = ({ navigation, route }) => {
             <MaterialCommunityIcons name="warehouse" size={22} color="#39e6ff" />
           </View>
           <View style={{ flex: 1 }}>
-            <Text style={styles.warehouseButtonTitle}>{t("fleet.warehouseBtn")}</Text>
-            <Text style={styles.warehouseButtonSub}>{t("fleet.warehouseBtnSub")}</Text>
+            <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.warehouseButtonTitle}>{t("fleet.warehouseBtn")}</Text>
+            <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.warehouseButtonSub}>{t("fleet.warehouseBtnSub")}</Text>
           </View>
           <MaterialCommunityIcons name="chevron-right" size={24} color="#64748b" />
         </TouchableOpacity>
@@ -259,7 +283,7 @@ const TruckScreen = ({ navigation, route }) => {
       {!vehiclesLoading && vehicles.length > 0 && (
         <View style={styles.searchBar}>
           <MaterialCommunityIcons name="magnify" size={20} color="#64748b" />
-          <TextInput
+          <TextInput maxFontSizeMultiplier={FONT_SCALE_MAX}
             value={search}
             onChangeText={setSearch}
             placeholder={t("fleet.searchPlaceholder")}
@@ -287,6 +311,9 @@ const TruckScreen = ({ navigation, route }) => {
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor="#fff" />
+          }
           renderItem={({ item }) => (
             <TruckListItem
               brand={item.brand}
@@ -299,7 +326,7 @@ const TruckScreen = ({ navigation, route }) => {
           )}
           ListEmptyComponent={
             <View style={styles.centerContainer}>
-              <Text style={styles.emptyText}>
+              <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.emptyText}>
                 {search ? t("fleet.noResults") : t("fleet.empty")}
               </Text>
             </View>
@@ -315,7 +342,7 @@ const TruckScreen = ({ navigation, route }) => {
             activeOpacity={0.8}
             onPress={() => setAddModalVisible(true)} // MOST MÁR VALÓBAN MEGNYITJA
           >
-            <Text style={styles.addButtonText}>{t("fleet.addVehicle")}</Text>
+            <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.addButtonText}>{t("fleet.addVehicle")}</Text>
           </TouchableOpacity>
         </View>
       )}
@@ -329,6 +356,9 @@ const TruckScreen = ({ navigation, route }) => {
         onSave={handleSaveVehicle} // Éles mentés bekötve
         onDelete={handleDeleteVehicle} // Törlés bekötve
         onNavigateToTires={handleNavigateToTires} // Kerekek kezelése bekötve
+        onNavigateToStats={
+          canViewVehicleStats(userRole, settings) ? handleNavigateToStats : undefined
+        }
       />
 
       <AddTruckModal

@@ -8,6 +8,7 @@
 // =============================================================
 
 import { getTireStatusFromValue } from "../constants/tireConfig";
+import { buildDashboardAlerts } from "../lib/dashboardAlerts";
 import { DEFAULT_COMPANY_SETTINGS } from "../lib/permissions";
 import { supabase } from "../lib/supabase";
 import { log } from "../lib/logger";
@@ -31,13 +32,17 @@ const resolveCompanyId = async (companyId) => {
 };
 
 // A cég beállításainak beolvasása (hiány esetén az alapértékek)
+// A company_settings összes oszlopa: így egy új beállítás oszlopa nem
+// töri el a lekérést, ha a kliens hamarabb jut ki, mint a migráció
+// (a hiányzó mezőt a DEFAULT_COMPANY_SETTINGS pótolja).
+const SETTINGS_COLUMNS = "*";
+
 export const getCompanySettings = async (companyId = null) => {
   try {
     const cid = await resolveCompanyId(companyId);
     const { data, error } = await supabase
       .from("company_settings")
-      .select("company_id, manager_can_edit_drivers, admin_can_add_vehicle, drivers_can_view_warehouse, "
-      + "upload_reminder_enabled, upload_reminder_days")
+      .select(SETTINGS_COLUMNS)
       .eq("company_id", cid)
       .maybeSingle();
 
@@ -147,7 +152,8 @@ export const getManagerDashboard = async (companyId = null) => {
         .from("profiles")
         .select("id, status")
         .eq("company_id", cid)
-        .eq("role", "driver"),
+        .eq("role", "driver")
+        .eq("status", "active"),
       supabase
         .from("tires")
         .select("id", { count: "exact", head: true })
@@ -164,7 +170,6 @@ export const getManagerDashboard = async (companyId = null) => {
     const vehicles = vehiclesRes.data ?? [];
     const mounted = tiresRes.data ?? [];
     const drivers = driversRes.data ?? [];
-    const vehicleById = new Map(vehicles.map((v) => [v.id, v]));
 
     // Mai ellenőrzések a cég járműveire (inspections nincs company_id-vel,
     // ezért a cég jármű-id-jaira szűrünk)
@@ -179,66 +184,8 @@ export const getManagerDashboard = async (companyId = null) => {
       inspectionsToday = count ?? 0;
     }
 
-    // --- Riasztások összeállítása ---
-    const alerts = [];
-    let critical = 0;
-    let damaged = 0;
-
-    for (const t of mounted) {
-      const v = vehicleById.get(t.vehicle_id);
-      const type = v?.type ?? "default";
-      const plate = v?.plate_number ?? "—";
-      const barCrit = getTireStatusFromValue(t.current_bar, "bar", type) === "critical";
-      const mmCrit = getTireStatusFromValue(t.current_mm, "mm", type) === "critical";
-
-      if (barCrit || mmCrit) {
-        critical++;
-        alerts.push({
-          id: `crit-${t.vehicle_id}-${t.position}`,
-          severity: "critical",
-          title: barCrit ? "Alacsony nyomás" : "Kritikus profilmélység",
-          plate,
-          vehicleId: t.vehicle_id,
-          vehicleType: type,
-          axleCount: v?.axle_count ?? null,
-          twinWheels: v?.twin_wheels ?? false,
-          axleConfig: v?.axle_config ?? null,
-          kind: "tire",
-        });
-      }
-      if (t.has_damage) {
-        damaged++;
-        alerts.push({
-          id: `dmg-${t.vehicle_id}-${t.position}`,
-          severity: "critical",
-          title: "Sérült abroncs",
-          plate,
-          vehicleId: t.vehicle_id,
-          vehicleType: type,
-          axleCount: v?.axle_count ?? null,
-          twinWheels: v?.twin_wheels ?? false,
-          axleConfig: v?.axle_config ?? null,
-          kind: "tire",
-        });
-      }
-    }
-
-    for (const v of vehicles) {
-      if (v.status === "maintenance") {
-        alerts.push({
-          id: `svc-${v.id}`,
-          severity: "warning",
-          title: "Szervizben",
-          plate: v.plate_number ?? "—",
-          vehicleId: v.id,
-          vehicleType: v.type,
-          axleCount: v.axle_count ?? null,
-          twinWheels: v.twin_wheels ?? false,
-          axleConfig: v.axle_config ?? null,
-          kind: "vehicle",
-        });
-      }
-    }
+    // --- Riasztások: keréken egy, súlyosság szerint rendezve (FIX-26) ---
+    const { alerts, critical, damaged } = buildDashboardAlerts(mounted, vehicles);
 
     return {
       companyId: cid,
@@ -252,7 +199,7 @@ export const getManagerDashboard = async (companyId = null) => {
       },
       tires: { mounted: mounted.length, stock: stockRes.count ?? 0, critical, damaged },
       inspectionsToday,
-      alerts: alerts.slice(0, 6),
+      alerts, // mind; a kezdőlap az első 6-ot mutatja, a többit lenyitva
     };
   } catch (error) {
     log.error("getManagerDashboard Error", error);
@@ -281,10 +228,10 @@ export const getAdminCounts = async (companyId = null) => {
           .eq("company_id", cid).is("vehicle_id", null)),
       countOf(() =>
         supabase.from("profiles").select("id", { count: "exact", head: true })
-          .eq("company_id", cid).eq("role", "driver")),
+          .eq("company_id", cid).eq("role", "driver").eq("status", "active")),
       countOf(() =>
         supabase.from("profiles").select("id", { count: "exact", head: true })
-          .eq("company_id", cid).in("role", ["owner", "admin", "manager"])),
+          .eq("company_id", cid).in("role", ["owner", "admin", "manager"]).eq("status", "active")),
     ]);
 
     return { vehicles, warehouse, drivers, management };
@@ -321,8 +268,7 @@ export const updateCompanySettings = async (patch) => {
     const { data, error } = await supabase
       .from("company_settings")
       .upsert(row, { onConflict: "company_id" })
-      .select("company_id, manager_can_edit_drivers, admin_can_add_vehicle, drivers_can_view_warehouse, "
-      + "upload_reminder_enabled, upload_reminder_days")
+      .select(SETTINGS_COLUMNS)
       .single();
 
     if (error) throw error;

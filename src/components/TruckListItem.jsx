@@ -2,6 +2,7 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { enumLabel } from "../constans.js";
+import { FONT_SCALE_MAX } from "../lib/fontScale";
 
 const STATUS_COLORS = {
   active:      "#16a34a",
@@ -18,8 +19,10 @@ const typeIcon = (type) => {
 
 // Járműtípus → magyar felirat (legacy trailer_1/2/3 is kezelve)
 const TruckListItem = ({ brand, model, plate, status, type, onPress }) => {
-  const { t } = useTranslation();
-  const translatedStatus = enumLabel("vehicle_status", status);
+  // lng: a hook nyelve – az enumLabel ezt kapja, így nyelvváltáskor biztosan friss (FIX-67)
+  const { t, i18n } = useTranslation();
+  const lng = i18n?.language;
+  const translatedStatus = enumLabel("vehicle_status", status, lng);
   const statusColor = STATUS_COLORS[status] ?? "#dc2626";
 
   const title = [brand, model].filter(Boolean).join(" ") || t("fleet.unknownVehicle");
@@ -38,25 +41,25 @@ const TruckListItem = ({ brand, model, plate, status, type, onPress }) => {
       {/* RÉSZLETEK */}
       <View style={styles.detailsContainer}>
         {/* JAVÍTVA: A szöveg sötétkék/fekete lett, hogy olvasható legyen a fehér kártyán */}
-        <Text style={styles.titleText} numberOfLines={1}>
+        <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.titleText} numberOfLines={1}>
           {title}
         </Text>
 
         {/* RENDSZÁM + TÍPUS */}
         <View style={styles.metaRow}>
           <View style={styles.plateBadge}>
-            <Text style={styles.plateText}>{plate || t("fleet.noPlate")}</Text>
+            <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.plateText}>{plate || t("fleet.noPlate")}</Text>
           </View>
           <View style={styles.typeBadge}>
             <MaterialCommunityIcons name={typeIcon(type)} size={13} color="#1e40af" />
-            <Text style={styles.typeText}>{enumLabel("vehicle_type", type)}</Text>
+            <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.typeText}>{enumLabel("vehicle_type", type, lng)}</Text>
           </View>
         </View>
 
         {/* STÁTUSZ */}
         <View style={styles.statusRow}>
           <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
-          <Text style={[styles.statusText, { color: statusColor }]}>
+          <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={[styles.statusText, { color: statusColor }]}>
             {translatedStatus}
           </Text>
         </View>

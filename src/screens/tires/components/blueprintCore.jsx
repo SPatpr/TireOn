@@ -102,7 +102,11 @@ export const TireSVG = ({ pos, isSelected, displayStatus }) => {
           stroke="none"
         />
       )}
+      {/* FIX-89: a react-native-svg nem veszi vissza a szaggatást, ha a
+          strokeDasharray undefined-ra vált (üres → felszerelt) – ezért a
+          kulccsal új elemet kap, amikor az állapot változik */}
       <Rect
+        key={isEmpty ? "tire-empty" : "tire-mounted"}
         x={x} y={y} width={TW} height={TH} rx={4}
         stroke={isSelected ? ACC : s.color}
         strokeWidth={isSelected ? 2 : 1.5}
@@ -130,6 +134,7 @@ export const TireCapsule = ({ cp, tire, colorMode, vehicleType }) => {
   return (
     <G>
       <Rect
+        key={ds === "empty" ? "cap-empty" : "cap-filled"}
         x={cp.x} y={cp.y} width={CAP_W} height={CAP_H} rx={CAP_H / 2}
         fill={s.bg} stroke={s.color} strokeWidth={1}
         strokeDasharray={ds === "empty" ? "3 3" : undefined}
@@ -151,45 +156,65 @@ export const TireCapsule = ({ cp, tire, colorMode, vehicleType }) => {
 // ── Abszolút pozicionált, kattintható touch-területek a kerekekhez ──
 // A kerék vizuálisan csak TW×TH (24×58 SVG-egység), ami skálázva ~30px
 // SZÉLES → a 44pt iOS / 48dp Android minimum ALATT (kesztyűs félretap).
-// Ezért a touch-területet minden oldalon jóval kitágítjuk (PAD), és ha a
-// skálázott szélesség így is a minimum alá esne, egy natív hitSlop-pal
-// tovább növeljük – anélkül, hogy a szomszédos kerekek touch-zónái
-// átfednének (a kerekek közti rés > a maradék hézag).
-export const TOUCH_PAD = 14; // SVG-egység extra minden oldalon (16 → 2×14)
+// Ezért a touch-területet minden oldalon kitágítjuk (TOUCH_PAD), de a
+// SZOMSZÉDOS kerekek közt a felezővonalnál elvágjuk: így a zónák soha nem
+// fedik egymást (ikerkeréknél különben a szomszéd kerék nyílna meg). Ha az
+// elvágás miatt a minimumnál keskenyebb lenne, a szabad oldala felé tágul.
+export const TOUCH_PAD = 14; // SVG-egység extra minden oldalon
 const MIN_TARGET = 48;       // dp – Android/iOS ajánlott minimum
 
+// Nem átfedő zónák SVG-egységben. minWidth: a minimális szélesség SVG-egységben.
+export const getTouchZones = (positions, minWidth = 0) => {
+  const wheels = Object.entries(positions);
+  return Object.fromEntries(
+    wheels.map(([id, { x, y }]) => {
+      let left = x - TOUCH_PAD;
+      let right = x + TW + TOUCH_PAD;
+      let top = y - TOUCH_PAD;
+      let bottom = y + TH + TOUCH_PAD;
+      // A soron belüli legközelebbi szomszédig terjedhet (felezővonal)
+      let minLeft = 0;
+      let maxRight = SVG_W;
+
+      wheels.forEach(([otherId, o]) => {
+        if (otherId === id) return;
+        if (Math.abs(o.y - y) < TH) {
+          const mid = (o.x + x + TW) / 2;
+          if (o.x > x) maxRight = Math.min(maxRight, mid);
+          else minLeft = Math.max(minLeft, mid);
+        } else {
+          const mid = (o.y + y + TH) / 2;
+          if (o.y > y) bottom = Math.min(bottom, mid);
+          else top = Math.max(top, mid);
+        }
+      });
+
+      left = Math.max(left, minLeft);
+      right = Math.min(right, maxRight);
+      // Hiányzó szélesség: előbb kifelé/befelé egyenlően, majd amerre még van hely
+      const missing = Math.max(0, minWidth - (right - left));
+      left = Math.max(minLeft, left - missing / 2);
+      right = Math.min(maxRight, right + missing / 2);
+      right = Math.min(maxRight, Math.max(right, left + minWidth));
+      left = Math.max(minLeft, Math.min(left, right - minWidth));
+
+      return [id, { x: left, y: top, width: right - left, height: bottom - top }];
+    })
+  );
+};
+
 export const TireTouchOverlays = ({ positions, layout, onPress }) => {
-  const scale = layout?.width && layout?.height
-    ? Math.min(layout.width / SVG_W, layout.height / SVG_H)
-    : 1;
+  if (!layout?.width || !layout?.height) return null;
+  const scale = Math.min(layout.width / SVG_W, layout.height / SVG_H);
+  const zones = getTouchZones(positions, MIN_TARGET / scale);
 
-  return Object.entries(positions).map(([id, pos]) => {
-    const rect = getSvgToScreenRect(
-      layout,
-      pos.x - TOUCH_PAD,
-      pos.y - TOUCH_PAD,
-      TW + TOUCH_PAD * 2,
-      TH + TOUCH_PAD * 2
-    );
-    if (!rect) return null;
-
-    // Ha a skálázott szélesség még mindig < 48dp, natív hitSlop-pal pótoljuk.
-    const missingX = Math.max(0, MIN_TARGET - rect.width);
-    const missingY = Math.max(0, MIN_TARGET - rect.height);
-    const hitSlop = {
-      left: missingX / 2, right: missingX / 2,
-      top: missingY / 2, bottom: missingY / 2,
-    };
-    void scale; // (a skálát a getSvgToScreenRect már alkalmazta)
-
-    return (
-      <TouchableOpacity
-        key={id}
-        style={rect}
-        hitSlop={hitSlop}
-        onPress={() => onPress(id)}
-        activeOpacity={0.4}
-      />
-    );
-  });
+  return Object.entries(zones).map(([id, z]) => (
+    <TouchableOpacity
+      key={id}
+      testID={`tire-touch-${id}`}
+      style={getSvgToScreenRect(layout, z.x, z.y, z.width, z.height)}
+      onPress={() => onPress(id)}
+      activeOpacity={0.4}
+    />
+  ));
 };

@@ -23,45 +23,88 @@
 // Küldés: Resend (RESEND_API_KEY). Ha nincs beállítva, 503-mal és magyar
 // üzenettel térünk vissza – a jelentés ettől még elkészült és látszik az
 // appban, csak e-mail nem megy ki.
-import { createClient } from "jsr:@supabase/supabase-js@2";
+//
+// Kézbesíthetőség (FIX-84): HTML mellett szöveges változat is megy, és a
+// válaszcím (reply_to) a cég tulajdonosa. Időszak (FIX-85): a záró nap a
+// period_to előtti nap, budapesti naptár szerint. Pozíciók (FIX-83): a
+// pótkocsi-kódok is magyar felirattal.
+import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
+import { esc, normLang, positionLabel, reportPeriodText, type Lang } from "../_shared/text.ts";
+
+// A termék neve egy helyen. A kettőspont miatt a From fejlécben idézőjelben áll.
+const APP_NAME = "TireOn:Fleet";
 
 const RESEND_URL = "https://api.resend.com/emails";
 
-const CADENCE_LABEL: Record<string, string> = {
-  daily: "Napi",
-  weekly: "Heti",
-  monthly: "Havi",
+// A levél szövegei nyelvenként (FIX-67): kézi küldésnél a küldő app-nyelve,
+// ütemezettnél az ütemezést utoljára mentő nyelve (report_schedules.language).
+const RT = {
+  hu: {
+    cadence: { daily: "Napi", weekly: "Heti", monthly: "Havi" } as Record<string, string>,
+    periodic: "Időszaki",
+    title: (c: string) => `${c} flottajelentés`,
+    roles: { owner: "Tulajdonos", admin: "Adminisztrátor", manager: "Telephelyvezető", driver: "Sofőr" } as Record<string, string>,
+    reasons: {} as Record<string, string>, // a DB magyar okai változatlanul
+    countReport: "Bejelentés", countMeasure: "Mérés",
+    staffDriver: "sofőr", staffMember: "munkatárs",
+    health: "Flotta-egészség", critical: "Kritikus abroncs", warning: "Korrigálandó",
+    inPeriod: (w: string) => `${w} az időszakban`,
+    noteEnd: "A flotta-állapot az időszak végén érvényes állapotot mutatja (az addigi utolsó mérésekből), az aktivitás és az adatfeltöltés a fenti időszakra vonatkozik.",
+    noteManager: " A jelentés a hozzád rendelt járművekre szól.",
+    noteNow: "A flotta-állapot a jelentés készítésének pillanatában érvényes állapotot mutatja, az aktivitás és az adatfeltöltés a fenti időszakra vonatkozik.",
+    mounted: "Felszerelt abroncs", unmeasured: "Nem mért", vehicles: "Jármű",
+    damage: "Sérülés-jelentés", reminders: "Kiküldött emlékeztető",
+    critTitle: "Beavatkozást igénylő abroncsok",
+    plate: "Rendszám", position: "Pozíció", tread: "Profil", pressure: "Nyomás", reason: "Ok",
+    noCrit: "Nincs beavatkozást igénylő abroncs. 👍",
+    compTitle: "Adatfeltöltési fegyelem",
+    uploaded: (a: unknown, b: unknown, w: string) => `${a} / ${b} ${w} töltött fel`,
+    name: "Név", role: "Szerepkör", vehicle: "Jármű", lastUpload: "Utolsó feltöltés",
+    never: "soha", daysAgo: (n: unknown) => `${n} napja`, noData: "Nincs adat.",
+    footer: "automatikusan generált jelentés",
+    none: "Nincs.",
+    neverUploaded: "még sosem töltött fel", lastDays: (n: unknown) => `utoljára ${n} napja`,
+    htmlLang: "hu",
+  },
+  en: {
+    cadence: { daily: "Daily", weekly: "Weekly", monthly: "Monthly" } as Record<string, string>,
+    periodic: "Periodic",
+    title: (c: string) => `${c} fleet report`,
+    roles: { owner: "Owner", admin: "Administrator", manager: "Site manager", driver: "Driver" } as Record<string, string>,
+    reasons: {
+      "Sérült abroncs": "Damaged tire",
+      "Alacsony nyomás": "Low pressure",
+      "Kritikus profilmélység": "Critical tread depth",
+    } as Record<string, string>,
+    countReport: "Reports", countMeasure: "Inspections",
+    staffDriver: "drivers", staffMember: "colleagues",
+    health: "Fleet health", critical: "Critical tires", warning: "Needs attention",
+    inPeriod: (w: string) => `${w} in period`,
+    noteEnd: "Fleet condition shows the state at the end of the period (from the latest measurements up to then); activity and data uploads refer to the period above.",
+    noteManager: " The report covers the vehicles assigned to you.",
+    noteNow: "Fleet condition shows the state at the time the report was created; activity and data uploads refer to the period above.",
+    mounted: "Mounted tires", unmeasured: "Not measured", vehicles: "Vehicles",
+    damage: "Damage reports", reminders: "Reminders sent",
+    critTitle: "Tires requiring action",
+    plate: "Plate", position: "Position", tread: "Tread", pressure: "Pressure", reason: "Reason",
+    noCrit: "No tires require action. 👍",
+    compTitle: "Data upload discipline",
+    uploaded: (a: unknown, b: unknown, w: string) => `${a} / ${b} ${w} uploaded`,
+    name: "Name", role: "Role", vehicle: "Vehicle", lastUpload: "Last upload",
+    never: "never", daysAgo: (n: unknown) => `${n} days ago`, noData: "No data.",
+    footer: "automatically generated report",
+    none: "None.",
+    neverUploaded: "never uploaded", lastDays: (n: unknown) => `last ${n} days ago`,
+    htmlLang: "en",
+  },
 };
-
-const POSITION_LABELS: Record<string, string> = {
-  FL: "Bal első", FR: "Jobb első",
-  RL1: "Bal hátsó 1", RL2: "Bal hátsó 2",
-  RR1: "Jobb hátsó 1", RR2: "Jobb hátsó 2",
-};
-
-const ROLE_LABELS: Record<string, string> = {
-  owner: "Tulajdonos",
-  admin: "Adminisztrátor",
-  manager: "Telephelyvezető",
-  driver: "Sofőr",
+const reasonText = (reason: unknown, lang: Lang) => {
+  const r = String(reason ?? "");
+  return RT[lang].reasons[r] ?? r;
 };
 
 // Az e-mail HTML felhasználói adatokat jelenít meg (rendszám, név), ezért
-// minden beszúrt érték escape-elve megy be.
-const esc = (v: unknown): string =>
-  String(v ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-
-const fmtDate = (iso: string | null): string => {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? "—"
-    : d.toLocaleDateString("hu-HU", { year: "numeric", month: "2-digit", day: "2-digit" });
-};
+// minden beszúrt érték escape-elve megy be (esc – _shared/text.ts).
 
 // A levél MOBILRA IS OLVASHATÓ.
 //
@@ -107,7 +150,8 @@ const EMAIL_CSS = `
   </style>
 `;
 
-function buildHtml(payload: Record<string, any>): string {
+function buildHtml(payload: Record<string, any>, lang: Lang = "hu"): string {
+  const T = RT[lang];
   const fleet = payload?.fleet ?? {};
   const status = fleet?.status ?? {};
   const activity = payload?.activity ?? {};
@@ -115,9 +159,14 @@ function buildHtml(payload: Record<string, any>): string {
   const criticals: any[] = fleet?.critical_list ?? [];
   const rows: any[] = compliance?.rows ?? [];
 
-  const cadence = CADENCE_LABEL[payload?.cadence] ?? "Időszaki";
-  const period = `${fmtDate(payload?.period?.from)} – ${fmtDate(payload?.period?.to)}`;
+  const cadence = T.cadence[payload?.cadence] ?? T.periodic;
+  const period = reportPeriodText(payload?.period?.from, payload?.period?.to, lang);
   const health = Number(fleet?.health_score ?? 0);
+  // Új jelentés (FIX-55): időszak végi állapot, „nem mért” csoport, bejelentés-számok;
+  // a régi jelentések a régi szöveggel mennek ki.
+  const periodEnd = fleet?.as_of === "period_end";
+  const countWord = periodEnd ? T.countReport : T.countMeasure;
+  const staffWord = periodEnd ? T.staffDriver : T.staffMember;
   const healthColor = health >= 80 ? "#0f766e" : health >= 50 ? "#b45309" : "#dc2626";
 
   const kpi = (value: string, label: string, color = "#0A2342") => `
@@ -135,44 +184,44 @@ function buildHtml(payload: Record<string, any>): string {
         .map(
           (c) => `
       <tr>
-        ${cell("Rendszám", esc(c.plate), "font-weight:700;")}
-        ${cell("Pozíció", esc(POSITION_LABELS[c.position] ?? c.position))}
-        ${cell("Profil", c.mm != null ? esc(c.mm) + " mm" : "—")}
-        ${cell("Nyomás", c.bar != null ? esc(c.bar) + " bar" : "—")}
-        ${cell("Ok", esc(c.reason), "color:#dc2626;")}
+        ${cell(T.plate, esc(c.plate), "font-weight:700;")}
+        ${cell(T.position, esc(positionLabel(c.position, lang)))}
+        ${cell(T.tread, c.mm != null ? esc(c.mm) + " mm" : "—")}
+        ${cell(T.pressure, c.bar != null ? esc(c.bar) + " bar" : "—")}
+        ${cell(T.reason, esc(reasonText(c.reason, lang)), "color:#dc2626;")}
       </tr>`,
         )
         .join("")
-    : `<tr><td colspan="5" style="padding:14px 10px;color:#64748b;">Nincs beavatkozást igénylő abroncs. 👍</td></tr>`;
+    : `<tr><td colspan="5" style="padding:14px 10px;color:#64748b;">${esc(T.noCrit)}</td></tr>`;
 
   const complianceRows = rows.length
     ? rows
         .map(
           (r) => `
       <tr>
-        ${cell("Név", esc(r.full_name), "font-weight:700;")}
-        ${cell("Szerepkör", esc(ROLE_LABELS[r.role] ?? r.role))}
-        ${cell("Jármű", esc(r.plate ?? "—"))}
+        ${cell(T.name, esc(r.full_name), "font-weight:700;")}
+        ${cell(T.role, esc(T.roles[r.role] ?? r.role))}
+        ${cell(T.vehicle, esc(r.plate ?? "—"))}
         ${cell(
-          "Mérés",
+          countWord,
           esc(r.inspection_count),
           "text-align:right;" +
             (Number(r.inspection_count) === 0 ? "color:#dc2626;font-weight:700;" : ""),
         )}
         ${cell(
-          "Utolsó feltöltés",
-          r.days_since_last == null ? "soha" : esc(r.days_since_last) + " napja",
+          T.lastUpload,
+          r.days_since_last == null ? esc(T.never) : esc(T.daysAgo(r.days_since_last)),
         )}
       </tr>`,
         )
         .join("")
-    : `<tr><td colspan="5" style="padding:14px 10px;color:#64748b;">Nincs adat.</td></tr>`;
+    : `<tr><td colspan="5" style="padding:14px 10px;color:#64748b;">${esc(T.noData)}</td></tr>`;
 
   const th =
     "padding:8px 10px;text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:0.6px;color:#64748b;border-bottom:2px solid #e2e8f0;";
 
   return `<!doctype html>
-<html lang="hu">
+<html lang="${T.htmlLang}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -183,7 +232,7 @@ function buildHtml(payload: Record<string, any>): string {
     <div style="max-width:680px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;">
 
       <div class="pad" style="background:#0A2342;padding:22px 24px;">
-        <div class="title" style="color:#ffffff;font-size:20px;font-weight:800;">${esc(cadence)} flottajelentés</div>
+        <div class="title" style="color:#ffffff;font-size:20px;font-weight:800;">${esc(T.title(cadence))}</div>
         <div style="color:#94a3b8;font-size:13px;margin-top:4px;">
           ${esc(payload?.company?.name ?? "")} · ${esc(period)}
         </div>
@@ -192,55 +241,115 @@ function buildHtml(payload: Record<string, any>): string {
       <div class="pad" style="padding:20px 24px;">
         <table role="presentation" class="kpi-tbl" width="100%" style="border-collapse:separate;border-spacing:8px 0;">
           <tr>
-            ${kpi(String(health) + "%", "Flotta-egészség", healthColor)}
-            ${kpi(String(status.critical ?? 0), "Kritikus abroncs", "#dc2626")}
-            ${kpi(String(status.warning ?? 0), "Korrigálandó", "#b45309")}
-            ${kpi(String(activity.inspections ?? 0), "Mérés az időszakban")}
+            ${kpi(String(health) + "%", T.health, healthColor)}
+            ${kpi(String(status.critical ?? 0), T.critical, "#dc2626")}
+            ${kpi(String(status.warning ?? 0), T.warning, "#b45309")}
+            ${kpi(String(activity.inspections ?? 0), T.inPeriod(countWord))}
           </tr>
         </table>
 
         <p style="font-size:12px;color:#64748b;line-height:18px;margin:16px 2px 22px;">
-          A flotta-állapot a jelentés készítésének pillanatában érvényes állapotot mutatja,
-          az aktivitás és az adatfeltöltés a fenti időszakra vonatkozik.
-          Felszerelt abroncs: <b>${esc(fleet.mounted_tires ?? 0)}</b> ·
-          Jármű: <b>${esc(fleet.vehicles ?? 0)}</b> ·
-          Sérülés-jelentés: <b>${esc(activity.damage_events ?? 0)}</b> ·
-          Kiküldött emlékeztető: <b>${esc(activity.reminders_sent ?? 0)}</b>
+          ${
+            periodEnd
+              ? T.noteEnd + (payload?.scope?.type === "manager" ? T.noteManager : "")
+              : T.noteNow
+          }
+          ${esc(T.mounted)}: <b>${esc(fleet.mounted_tires ?? 0)}</b> ·${
+            status.unmeasured != null ? ` ${esc(T.unmeasured)}: <b>${esc(status.unmeasured)}</b> ·` : ""
+          }
+          ${esc(T.vehicles)}: <b>${esc(fleet.vehicles ?? 0)}</b> ·
+          ${esc(T.damage)}: <b>${esc(activity.damage_events ?? 0)}</b> ·
+          ${esc(T.reminders)}: <b>${esc(activity.reminders_sent ?? 0)}</b>
         </p>
 
-        <div style="font-size:15px;font-weight:800;margin:0 2px 10px;">Beavatkozást igénylő abroncsok</div>
+        <div style="font-size:15px;font-weight:800;margin:0 2px 10px;">${esc(T.critTitle)}</div>
         <table role="presentation" class="stack" width="100%" style="font-size:13px;">
           <thead>
-            <tr><th style="${th}">Rendszám</th><th style="${th}">Pozíció</th><th style="${th}">Profil</th><th style="${th}">Nyomás</th><th style="${th}">Ok</th></tr>
+            <tr><th style="${th}">${esc(T.plate)}</th><th style="${th}">${esc(T.position)}</th><th style="${th}">${esc(T.tread)}</th><th style="${th}">${esc(T.pressure)}</th><th style="${th}">${esc(T.reason)}</th></tr>
           </thead>
           <tbody>${criticalRows}</tbody>
         </table>
 
         <div style="font-size:15px;font-weight:800;margin:26px 2px 10px;">
-          Adatfeltöltési fegyelem
+          ${esc(T.compTitle)}
           <span style="font-weight:500;color:#64748b;font-size:13px;">
-            (${esc(compliance.active_staff ?? 0)} / ${esc(compliance.staff ?? 0)} munkatárs töltött fel)
+            (${esc(T.uploaded(compliance.active_staff ?? 0, compliance.staff ?? 0, staffWord))})
           </span>
         </div>
         <table role="presentation" class="stack" width="100%" style="font-size:13px;">
           <thead>
-            <tr><th style="${th}">Név</th><th style="${th}">Szerepkör</th><th style="${th}">Jármű</th><th style="${th}text-align:right;">Mérés</th><th style="${th}">Utolsó feltöltés</th></tr>
+            <tr><th style="${th}">${esc(T.name)}</th><th style="${th}">${esc(T.role)}</th><th style="${th}">${esc(T.vehicle)}</th><th style="${th}text-align:right;">${esc(countWord)}</th><th style="${th}">${esc(T.lastUpload)}</th></tr>
           </thead>
           <tbody>${complianceRows}</tbody>
         </table>
       </div>
 
       <div class="pad" style="padding:16px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:11px;color:#94a3b8;">
-        TireOn Fleet · automatikusan generált jelentés
+        ${esc(APP_NAME)} · ${esc(T.footer)}
       </div>
     </div>
   </div>
 </body></html>`;
 }
 
+// Szöveges változat (FIX-84): a csak-HTML levelet a levelezők gyanúsabbnak tartják
+function buildText(payload: Record<string, any>, lang: Lang = "hu"): string {
+  const T = RT[lang];
+  const fleet = payload?.fleet ?? {};
+  const status = fleet?.status ?? {};
+  const activity = payload?.activity ?? {};
+  const compliance = payload?.compliance ?? {};
+  const periodEnd = fleet?.as_of === "period_end";
+  const countWord = periodEnd ? T.countReport : T.countMeasure;
+  const cadence = T.cadence[payload?.cadence] ?? T.periodic;
+  const lines: string[] = [
+    `${T.title(cadence)} – ${payload?.company?.name ?? ""}`,
+    reportPeriodText(payload?.period?.from, payload?.period?.to, lang),
+    "",
+    `${T.health}: ${fleet?.health_score ?? 0}%`,
+    `${T.critical}: ${status.critical ?? 0} · ${T.warning}: ${status.warning ?? 0}` +
+      (status.unmeasured != null ? ` · ${T.unmeasured}: ${status.unmeasured}` : ""),
+    `${T.inPeriod(countWord)}: ${activity.inspections ?? 0}`,
+    "",
+    `${T.critTitle}:`,
+  ];
+  const criticals: any[] = fleet?.critical_list ?? [];
+  if (criticals.length === 0) lines.push(`  ${T.none}`);
+  for (const c of criticals) {
+    lines.push(
+      `  ${c.plate ?? "—"} · ${positionLabel(c.position, lang)}: ` +
+        `${c.mm != null ? c.mm + " mm" : "—"}, ${c.bar != null ? c.bar + " bar" : "—"} – ${reasonText(c.reason, lang)}`,
+    );
+  }
+  lines.push("", `${T.compTitle} (${compliance.active_staff ?? 0} / ${compliance.staff ?? 0}):`);
+  for (const r of (compliance?.rows ?? []) as any[]) {
+    lines.push(
+      `  ${r.full_name ?? "—"} (${r.plate ?? "—"}): ${r.inspection_count ?? 0} ${countWord.toLowerCase()}, ` +
+        (r.days_since_last == null ? T.neverUploaded : T.lastDays(r.days_since_last)),
+    );
+  }
+  lines.push("", `${APP_NAME} · ${T.footer}`);
+  return lines.join("\n");
+}
+
+// Válaszcím (FIX-84): a cég tulajdonosának e-mail címe (ha van)
+async function ownerEmail(admin: SupabaseClient, companyId: number): Promise<string | null> {
+  const { data: owner } = await admin
+    .from("profiles")
+    .select("id")
+    .eq("company_id", companyId)
+    .eq("role", "owner")
+    .eq("status", "active")
+    .limit(1)
+    .maybeSingle();
+  if (!owner?.id) return null;
+  const { data } = await admin.auth.admin.getUserById(owner.id);
+  return data?.user?.email ?? null;
+}
+
 Deno.serve(async (req: Request) => {
   try {
-    const { report_id, recipients: overrideRecipients } = await req.json();
+    const { report_id, recipients: overrideRecipients, lang: requestLang } = await req.json();
     if (!report_id) {
       return new Response(JSON.stringify({ error: "report_id kötelező" }), {
         status: 400,
@@ -317,14 +426,27 @@ Deno.serve(async (req: Request) => {
     // figyelmen kívül hagyjuk – csak a cég beállított címzettjei jöhetnek szóba.
     let recipients: string[] =
       !isScheduledCall && Array.isArray(overrideRecipients) ? overrideRecipients : [];
-    if (recipients.length === 0) {
-      const { data: sched } = await admin
+
+    // Az ütemezés (címzettek + nyelv). A language oszlop a migráció előtt még
+    // hiányozhat → akkor nélküle olvassuk, és magyar marad.
+    let schedRes = await admin
+      .from("report_schedules")
+      .select("email_recipients, language")
+      .eq("company_id", report.company_id)
+      .maybeSingle();
+    if (schedRes.error && /language/i.test(schedRes.error.message ?? "")) {
+      schedRes = await admin
         .from("report_schedules")
         .select("email_recipients")
         .eq("company_id", report.company_id)
         .maybeSingle();
-      recipients = sched?.email_recipients ?? [];
     }
+    const sched = schedRes.data as { email_recipients?: string[]; language?: string } | null;
+    if (recipients.length === 0) recipients = sched?.email_recipients ?? [];
+
+    // Nyelv (FIX-67): kézi küldésnél a küldő app-nyelve, ütemezettnél az ütemezést
+    // utoljára mentő nyelve; egyébként magyar
+    const lang: Lang = !isScheduledCall && requestLang ? normLang(requestLang) : normLang(sched?.language);
     recipients = [...new Set(recipients.map((r) => String(r).trim()).filter(Boolean))];
 
     if (recipients.length === 0) {
@@ -347,8 +469,9 @@ Deno.serve(async (req: Request) => {
     }
 
     const payload = report.payload as Record<string, any>;
-    const cadence = CADENCE_LABEL[report.cadence] ?? "Időszaki";
-    const subject = `${cadence} flottajelentés – ${payload?.company?.name ?? "TireOn Fleet"} (${fmtDate(report.period_from)} – ${fmtDate(report.period_to)})`;
+    const cadence = RT[lang].cadence[report.cadence] ?? RT[lang].periodic;
+    const subject = `${RT[lang].title(cadence)} – ${payload?.company?.name ?? APP_NAME} (${reportPeriodText(report.period_from, report.period_to, lang)})`;
+    const replyTo = await ownerEmail(admin, report.company_id);
 
     const res = await fetch(RESEND_URL, {
       method: "POST",
@@ -357,10 +480,12 @@ Deno.serve(async (req: Request) => {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        from: Deno.env.get("REPORT_FROM_EMAIL") ?? "TireOn Fleet <onboarding@resend.dev>",
+        from: Deno.env.get("REPORT_FROM_EMAIL") ?? `"${APP_NAME}" <onboarding@resend.dev>`,
         to: recipients,
         subject,
-        html: buildHtml(payload),
+        html: buildHtml(payload, lang),
+        text: buildText(payload, lang),
+        ...(replyTo ? { reply_to: replyTo } : {}),
       }),
     });
 

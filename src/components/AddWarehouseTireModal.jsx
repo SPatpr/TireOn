@@ -30,6 +30,7 @@ import {
 import { useTranslation } from "react-i18next";
 
 import { DEFAULT_TIRE_LIMITS, validateTireValues } from "../lib/tireLimits";
+import { CONTENT_MAX_WIDTH } from "../theme/layout";
 
 const BRANDS = [
   "Michelin", "Continental", "Bridgestone",
@@ -39,6 +40,7 @@ const BRANDS = [
 const emptyForm = {
   brand: "", customBrand: "",
   model: "",
+  size: "",
   serialNumber: "",
   treadMm: "", pressureBar: "",
 };
@@ -78,6 +80,7 @@ const AddWarehouseTireModal = ({ visible, onClose, onSave, isSaving }) => {
     onSave({
       brand:        brand || null,
       model:        form.model.trim() || null,
+      size:         form.size.trim() || null,
       serialNumber: form.serialNumber.trim(),
       treadMm:      form.treadMm || null,
       pressureBar:  form.pressureBar || null,
@@ -139,6 +142,18 @@ const AddWarehouseTireModal = ({ visible, onClose, onSave, isSaving }) => {
               placeholderTextColor="#94a3b8"
             />
 
+            {/* MÉRET (FIX-44) – a raktárkereső erre is keres */}
+            <Text style={styles.fieldLabel}>{t("warehouse.sizeLabel")}</Text>
+            <TextInput
+              style={styles.textInput}
+              value={form.size}
+              onChangeText={(v) => set("size", v)}
+              placeholder={t("warehouse.sizePlaceholder")}
+              placeholderTextColor="#94a3b8"
+              autoCapitalize="characters"
+              autoCorrect={false}
+            />
+
             {/* GYÁRI / SZÉRIASZÁM – KÖTELEZŐ (OCR-rel segítve) */}
             <Text style={styles.fieldLabel}>
               {t("warehouse.serialLabel")} <Text style={styles.required}>*</Text>
@@ -162,7 +177,7 @@ const AddWarehouseTireModal = ({ visible, onClose, onSave, isSaving }) => {
                     style={styles.measureTextInput}
                     value={form.treadMm}
                     onChangeText={(v) => set("treadMm", v)}
-                    placeholder="14"
+                    placeholder={t("warehouse.treadPlaceholder")}
                     placeholderTextColor="#94a3b8"
                     keyboardType="decimal-pad"
                   />
@@ -177,7 +192,7 @@ const AddWarehouseTireModal = ({ visible, onClose, onSave, isSaving }) => {
                     style={styles.measureTextInput}
                     value={form.pressureBar}
                     onChangeText={(v) => set("pressureBar", v)}
-                    placeholder="9.0"
+                    placeholder={t("warehouse.pressurePlaceholder")}
                     placeholderTextColor="#94a3b8"
                     keyboardType="decimal-pad"
                   />
@@ -221,6 +236,9 @@ const styles = StyleSheet.create({
     justifyContent: "flex-end",
   },
   sheet: {
+    width: "100%",
+    maxWidth: CONTENT_MAX_WIDTH, // FIX-68: tableten középen, max. 640 pt
+    alignSelf: "center",
     backgroundColor: "white",
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,

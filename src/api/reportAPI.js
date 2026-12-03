@@ -12,16 +12,19 @@
 // UGYANAZT a jelentést mutatja, és az e-mail is ebből készül.
 // =============================================================
 
+import { t as i18nT } from "i18next";
 import { supabase } from "../lib/supabase";
+import { appLanguage, isMissingLanguageColumn } from "../lib/appLanguage";
 
+// A címke és a leírás megjelenítéskor fordul (nyelvváltáskor is friss)
 export const REPORT_CADENCES = [
-  { key: "daily", label: "Napi", desc: "Az előző napról" },
-  { key: "weekly", label: "Heti", desc: "Az előző (hétfőtől vasárnapig tartó) hétről" },
-  { key: "monthly", label: "Havi", desc: "Az előző naptári hónapról" },
+  { key: "daily", label: "reports.daily", desc: "reports.dailyDesc" },
+  { key: "weekly", label: "reports.weekly", desc: "reports.weeklyDesc" },
+  { key: "monthly", label: "reports.monthly", desc: "reports.monthlyDesc" },
 ];
 
 export const cadenceLabel = (key) =>
-  REPORT_CADENCES.find((c) => c.key === key)?.label ?? "Időszaki";
+  i18nT(REPORT_CADENCES.find((c) => c.key === key)?.label ?? "reports.periodic");
 
 // Az Edge Functionből jövő magyar hibaüzenet kibontása. A supabase-js
 // csak egy általános szöveget ad ("non-2xx status code"), a valódi üzenet
@@ -96,7 +99,8 @@ export async function generateReport(cadence = "weekly") {
 // beállított címzettek kapják meg.
 export async function emailReport(reportId, recipients = null) {
   const { data, error } = await supabase.functions.invoke("send-report-email", {
-    body: { report_id: reportId, ...(recipients ? { recipients } : {}) },
+    // lang: a levél a küldő app-nyelvén megy (FIX-67)
+    body: { report_id: reportId, lang: appLanguage(), ...(recipients ? { recipients } : {}) },
   });
   if (error) {
     throw new Error(await edgeErrorMessage(error, "Az e-mail küldés sikertelen."));
@@ -134,14 +138,19 @@ export async function saveReportSchedule(patch) {
   if (profile.role !== "owner")
     throw new Error("Az ütemezést csak a tulajdonos módosíthatja!");
 
-  const { data, error } = await supabase
-    .from("report_schedules")
-    .upsert(
-      { company_id: profile.company_id, ...patch, updated_at: new Date().toISOString() },
-      { onConflict: "company_id" },
-    )
-    .select("company_id, cadence, enabled, email_recipients, last_run_at")
-    .single();
+  // language: az ütemezett levél az utoljára mentő nyelvén megy (FIX-67)
+  const row = { company_id: profile.company_id, ...patch, language: appLanguage(), updated_at: new Date().toISOString() };
+  const upsert = (r) =>
+    supabase
+      .from("report_schedules")
+      .upsert(r, { onConflict: "company_id" })
+      .select("company_id, cadence, enabled, email_recipients, last_run_at")
+      .single();
+  let { data, error } = await upsert(row);
+  if (isMissingLanguageColumn(error)) {
+    const { language: _lang, ...legacy } = row;
+    ({ data, error } = await upsert(legacy));
+  }
   if (error) throw new Error(error.message || "Az ütemezés mentése sikertelen.");
   return data;
 }

@@ -18,6 +18,7 @@ import {
   View,
 } from "react-native";
 import BottomSheet from "./BottomSheet";
+import { Trans, useTranslation } from "react-i18next";
 
 const RotateTireModal = ({
   visible,
@@ -30,16 +31,17 @@ const RotateTireModal = ({
   isRotating = false,
   onUnmount = null,
 }) => {
+  const { t } = useTranslation();
   const targets = Object.keys(labels ?? {}).filter((pos) => pos !== sourcePos);
 
   const handleUnmount = () => {
     if (isRotating) return;
     Alert.alert(
-      "Leszerelés raktárba",
-      `Biztosan leveszed a(z) „${sourceLabel ?? sourcePos}” kereket és visszateszed a raktárba?`,
+      t("tireSheet.unmountTitle"),
+      t("tireSheet.unmountAsk", { label: sourceLabel ?? sourcePos }),
       [
-        { text: "Mégse", style: "cancel" },
-        { text: "Raktárba", style: "destructive", onPress: () => onUnmount?.() },
+        { text: t("common.cancel"), style: "cancel" },
+        { text: t("tireSheet.toWarehouse"), style: "destructive", onPress: () => onUnmount?.() },
       ]
     );
   };
@@ -49,13 +51,13 @@ const RotateTireModal = ({
     const occupied = !!tires?.[pos];
     const targetLabel = labels?.[pos] ?? pos;
     Alert.alert(
-      occupied ? "Kerekek cseréje" : "Kerék áthelyezése",
+      occupied ? t("tireSheet.swapTitle") : t("tireSheet.moveTitle"),
       occupied
-        ? `Biztosan helyet cserél a(z) „${sourceLabel}” és a(z) „${targetLabel}” kerék?`
-        : `Biztosan áthelyezed a(z) „${sourceLabel}” kereket ide: „${targetLabel}”?`,
+        ? t("tireSheet.swapAsk", { a: sourceLabel, b: targetLabel })
+        : t("tireSheet.moveAsk", { a: sourceLabel, b: targetLabel }),
       [
-        { text: "Mégse", style: "cancel" },
-        { text: occupied ? "Csere" : "Áthelyezés", onPress: () => onConfirm(pos) },
+        { text: t("common.cancel"), style: "cancel" },
+        { text: occupied ? t("tireSheet.swap") : t("tireSheet.move"), onPress: () => onConfirm(pos) },
       ]
     );
   };
@@ -66,9 +68,13 @@ const RotateTireModal = ({
           {/* FEJLÉC */}
           <View style={styles.header}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.title}>Kerék forgatása</Text>
+              <Text style={styles.title}>{t("tireSheet.rotateTitle")}</Text>
               <Text style={styles.subtitle}>
-                Forrás: <Text style={styles.subtitleStrong}>{sourceLabel ?? sourcePos}</Text> · válassz cél-pozíciót
+                <Trans
+                  i18nKey="tireSheet.source"
+                  values={{ label: sourceLabel ?? sourcePos }}
+                  components={{ b: <Text style={styles.subtitleStrong} /> }}
+                />
               </Text>
             </View>
             <TouchableOpacity onPress={onClose} style={styles.closeBtn} hitSlop={12}>
@@ -89,13 +95,13 @@ const RotateTireModal = ({
                   <MaterialCommunityIcons name="warehouse" size={20} color="#0369a1" />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.warehouseLabel}>Raktárba helyezés</Text>
-                  <Text style={styles.warehouseMeta}>Leszerelés a járműről, vissza a készletbe</Text>
+                  <Text style={styles.warehouseLabel}>{t("tireSheet.warehouseLabel")}</Text>
+                  <Text style={styles.warehouseMeta}>{t("tireSheet.warehouseMeta")}</Text>
                 </View>
                 <MaterialCommunityIcons name="tray-arrow-down" size={20} color="#0369a1" />
               </TouchableOpacity>
 
-              <Text style={styles.orLabel}>…vagy válassz cél-pozíciót:</Text>
+              <Text style={styles.orLabel}>{t("tireSheet.orPick")}</Text>
             </>
           )}
 
@@ -126,7 +132,7 @@ const RotateTireModal = ({
                     <Text style={styles.posMeta}>
                       {occupied
                         ? `${tire.pressure != null ? `${tire.pressure} bar` : "– bar"} · ${tire.tread != null ? `${tire.tread} mm` : "– mm"}`
-                        : "Üres pozíció"}
+                        : t("tireSheet.emptyPos")}
                     </Text>
                   </View>
 
@@ -138,7 +144,7 @@ const RotateTireModal = ({
                       color={occupied ? "#b45309" : "#0369a1"}
                     />
                     <Text style={[styles.badgeText, { color: occupied ? "#b45309" : "#0369a1" }]}>
-                      {occupied ? "Csere" : "Áthelyezés"}
+                      {occupied ? t("tireSheet.swap") : t("tireSheet.move")}
                     </Text>
                   </View>
                 </TouchableOpacity>
@@ -148,7 +154,7 @@ const RotateTireModal = ({
 
           {isRotating && (
             <View style={styles.rotatingNote}>
-              <Text style={styles.rotatingText}>Forgatás folyamatban…</Text>
+              <Text style={styles.rotatingText}>{t("tireSheet.rotating")}</Text>
             </View>
           )}
       </View>

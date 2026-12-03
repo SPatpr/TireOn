@@ -1,5 +1,5 @@
 // =============================================================
-// ComplianceScreen – Adatfeltöltési fegyelem (munkatársanként)
+// ComplianceScreen – Adatfeltöltési fegyelem (sofőrönként)
 //
 // Tématerv-pont: "alkalmazottak milyen rendszerességgel töltik fel az
 // adatokat (napi, heti, havi)". A vezető itt látja, kinél akadt el az
@@ -7,7 +7,10 @@
 //
 // A mérőszám a get_driver_compliance() RPC-ből jön:
 //   teljesítés % = aktív időszakok / elvárt időszakok
-// tehát a FOLYAMATOSSÁGOT jutalmazza, nem a mérések darabszámát.
+// tehát a FOLYAMATOSSÁGOT jutalmazza, nem a bejelentések darabszámát.
+// Csak az aktív sofőrök szerepelnek (FIX-63); a manager a saját járműveihez
+// rendelt sofőröket látja (FIX-23); a napok budapesti naptári napok (FIX-51);
+// egy bejelentés egynek számít, akárhány kereket mértek.
 //
 // Dizájn: Master téma (CLAUDE.md) – #0A2342 háttér, FEHÉR kártyák,
 // státusz-színek a globális STATUS_TRIAD tokenből (solid változat,
@@ -29,10 +32,15 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import { CADENCES, cadenceMeta, getDriverCompliance } from "../api/complianceAPI";
+import { Trans, useTranslation } from "react-i18next";
+import { CADENCES, getDriverCompliance } from "../api/complianceAPI";
 import { enumLabel } from "../constans";
 import { STATUS_TRIAD } from "../theme/status";
 import { friendlyMessage } from "../lib/errorMessages";
+import { formatAxisDay, formatAxisMonth } from "../lib/format";
+
+// Ütem → kulcs-utótag (a ragozott mondatok ütemenként teljes kulcsok)
+const CAP = { daily: "Daily", weekly: "Weekly", monthly: "Monthly" };
 
 const DARK = "#0A2342";
 const ACCENT = "#39e6ff";
@@ -45,18 +53,18 @@ const ACCENT = "#39e6ff";
 const bucketLabel = (date, cadence) => {
   if (!date) return "";
   if (cadence === "monthly") {
-    return date.toLocaleDateString("hu-HU", { month: "short", timeZone: "UTC" }).replace(".", "");
+    return formatAxisMonth(date);
   }
   // napi/heti → hó.nap
-  return date.toLocaleDateString("hu-HU", { month: "numeric", day: "numeric", timeZone: "UTC" });
+  return formatAxisDay(date);
 };
 
 // "3 napja" / "ma" – a vezetőnek ez beszédesebb, mint a nyers dátum
-const relativeDays = (days) => {
-  if (days == null) return "Még sosem töltött fel";
-  if (days <= 0) return "Ma töltött fel utoljára";
-  if (days === 1) return "Tegnap töltött fel utoljára";
-  return `${days} napja töltött fel utoljára`;
+const relativeDays = (days, t) => {
+  if (days == null) return t("compliance.never");
+  if (days <= 0) return t("compliance.today");
+  if (days === 1) return t("compliance.yesterday");
+  return t("compliance.daysAgo", { n: days });
 };
 
 const statusColor = (key) => (STATUS_TRIAD[key] ?? STATUS_TRIAD.critical).solid;
@@ -78,15 +86,16 @@ const KpiTile = ({ icon, value, label, tone = DARK }) => (
 // (0 magasságú, halvány oszlopként), különben a diagram folytonosságot
 // hazudna ott, ahol valójában nem érkezett adat.
 const TimelineChart = ({ timeline, cadence }) => {
+  const { t } = useTranslation();
   const max = Math.max(1, ...timeline.map((t) => t.count));
   // Sok napi oszlopnál csak minden n. címke fér ki olvashatóan
   const labelStep = Math.ceil(timeline.length / 6);
 
   return (
     <View style={styles.chartCard}>
-      <Text style={styles.cardTitle}>Feltöltések eloszlása</Text>
+      <Text style={styles.cardTitle}>{t("compliance.distribution")}</Text>
       <Text style={styles.cardSub}>
-        Mérés-darabszám {cadenceMeta(cadence).perLabel} a vizsgált időszakban
+        {t(`compliance.per${CAP[cadence]}`)}
       </Text>
 
       <View style={styles.chartRow}>
@@ -105,20 +114,35 @@ const TimelineChart = ({ timeline, cadence }) => {
                   ]}
                 />
               </View>
-              <Text style={styles.chartLabel} numberOfLines={1}>
-                {i % labelStep === 0 ? bucketLabel(t.bucket, cadence) : ""}
-              </Text>
             </View>
           );
         })}
+      </View>
+
+      {/* Tengelyfeliratok külön sorban (FIX-65): a keskeny oszlopba szorítva
+          levágódtak („1..”), itt az oszlop közepére igazítva elférnek */}
+      <View style={styles.chartAxis}>
+        {timeline.map((t, i) =>
+          i % labelStep === 0 ? (
+            <Text
+              key={i}
+              numberOfLines={1}
+              style={[styles.chartAxisLabel, { left: `${((i + 0.5) / timeline.length) * 100}%` }]}
+            >
+              {bucketLabel(t.bucket, cadence)}
+            </Text>
+          ) : null,
+        )}
       </View>
     </View>
   );
 };
 
 const StaffCard = ({ item, cadence }) => {
+  // lng: a hook nyelve – az enumLabel ezt kapja, így nyelvváltáskor biztosan friss (FIX-67)
+  const { t, i18n } = useTranslation();
+  const lng = i18n?.language;
   const color = statusColor(item.status);
-  const meta = cadenceMeta(cadence);
 
   return (
     <View style={styles.staffCard}>
@@ -136,7 +160,7 @@ const StaffCard = ({ item, cadence }) => {
             {item.name}
           </Text>
           <View style={styles.staffMetaRow}>
-            <Text style={styles.staffMeta}>{enumLabel("user_role", item.role)}</Text>
+            <Text style={styles.staffMeta}>{enumLabel("user_role", item.role, lng)}</Text>
             {item.plate ? (
               <>
                 <Text style={styles.staffMetaDot}>•</Text>
@@ -164,11 +188,11 @@ const StaffCard = ({ item, cadence }) => {
 
       <View style={styles.staffFooter}>
         <Text style={styles.staffFooterText}>
-          {item.expectedPeriods} {meta.fromWord}{" "}
-          <Text style={{ fontWeight: "800", color: "#0f172a" }}>
-            {item.activePeriods} {meta.periodWord}
-          </Text>{" "}
-          töltött fel ({item.inspectionCount} mérés)
+          <Trans
+            i18nKey={`compliance.footer${CAP[cadence]}`}
+            values={{ total: item.expectedPeriods, n: item.activePeriods, count: item.inspectionCount }}
+            components={{ b: <Text style={{ fontWeight: "800", color: "#0f172a" }} /> }}
+          />
         </Text>
         <View style={styles.lastRow}>
           <MaterialCommunityIcons
@@ -182,7 +206,7 @@ const StaffCard = ({ item, cadence }) => {
               item.daysSinceLast == null && { color: statusColor("critical"), fontWeight: "700" },
             ]}
           >
-            {relativeDays(item.daysSinceLast)}
+            {relativeDays(item.daysSinceLast, t)}
           </Text>
         </View>
       </View>
@@ -194,6 +218,7 @@ const StaffCard = ({ item, cadence }) => {
 // FŐ KÉPERNYŐ
 // ─────────────────────────────────────────────────────────────
 const ComplianceScreen = ({ navigation }) => {
+  const { t } = useTranslation();
   const [cadence, setCadence] = useState("daily");
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -230,7 +255,6 @@ const ComplianceScreen = ({ navigation }) => {
   };
 
   const totals = data?.totals;
-  const meta = cadenceMeta(cadence);
 
   return (
     <SafeAreaView style={styles.container} edges={["top"]}>
@@ -240,8 +264,8 @@ const ComplianceScreen = ({ navigation }) => {
           <MaterialCommunityIcons name="chevron-left" size={32} color="white" />
         </TouchableOpacity>
         <View style={styles.headerText}>
-          <Text style={styles.headerTitle}>Adatfeltöltési fegyelem</Text>
-          <Text style={styles.headerSubtitle}>Ki milyen rendszerességgel tölt fel</Text>
+          <Text style={styles.headerTitle}>{t("compliance.title")}</Text>
+          <Text style={styles.headerSubtitle}>{t("compliance.subtitle")}</Text>
         </View>
         <MaterialCommunityIcons name="clipboard-check-outline" size={22} color={ACCENT} />
       </View>
@@ -258,7 +282,7 @@ const ComplianceScreen = ({ navigation }) => {
               activeOpacity={0.85}
             >
               <Text style={[styles.segmentText, active && styles.segmentTextActive]}>
-                {c.label}
+                {t(`compliance.${c.key}`)}
               </Text>
             </TouchableOpacity>
           );
@@ -272,10 +296,10 @@ const ComplianceScreen = ({ navigation }) => {
       ) : error ? (
         <View style={styles.center}>
           <MaterialCommunityIcons name="lock-outline" size={64} color="#ef4444" />
-          <Text style={styles.errorTitle}>Nem elérhető</Text>
+          <Text style={styles.errorTitle}>{t("compliance.unavailable")}</Text>
           <Text style={styles.errorText}>{error}</Text>
           <TouchableOpacity style={styles.retryBtn} onPress={() => load(cadence)}>
-            <Text style={styles.retryText}>Újrapróbálom</Text>
+            <Text style={styles.retryText}>{t("compliance.retry")}</Text>
           </TouchableOpacity>
         </View>
       ) : (
@@ -295,7 +319,7 @@ const ComplianceScreen = ({ navigation }) => {
             <KpiTile
               icon="chart-line"
               value={`${totals?.avgRate ?? 0}%`}
-              label="Átlagos teljesítés"
+              label={t("compliance.avgRate")}
               tone={statusColor(
                 (totals?.avgRate ?? 0) >= 80
                   ? "good"
@@ -307,12 +331,12 @@ const ComplianceScreen = ({ navigation }) => {
             <KpiTile
               icon="account-check-outline"
               value={`${totals?.activeStaff ?? 0}/${totals?.staff ?? 0}`}
-              label="Aktív munkatárs"
+              label={t("compliance.activeDrivers")}
             />
             <KpiTile
               icon="clipboard-list-outline"
               value={totals?.inspections ?? 0}
-              label="Feltöltött mérés"
+              label={t("compliance.reports")}
             />
           </View>
 
@@ -320,12 +344,11 @@ const ComplianceScreen = ({ navigation }) => {
           <View style={styles.explainCard}>
             <MaterialCommunityIcons name="information-outline" size={16} color="#64748b" />
             <Text style={styles.explainText}>
-              Az elmúlt{" "}
-              <Text style={styles.explainStrong}>
-                {data?.periods} {meta.unit}
-              </Text>{" "}
-              alapján. A teljesítés azt méri, hány {meta.periodWord} érkezett egyáltalán
-              adatfeltöltés – nem a mérések darabszámát.
+              <Trans
+                i18nKey={`compliance.explain${CAP[cadence]}`}
+                values={{ n: data?.periods }}
+                components={{ b: <Text style={styles.explainStrong} /> }}
+              />
             </Text>
           </View>
 
@@ -334,9 +357,9 @@ const ComplianceScreen = ({ navigation }) => {
             <TimelineChart timeline={data.timeline} cadence={cadence} />
           ) : null}
 
-          {/* MUNKATÁRS-LISTA (a szerver a leggyengébbel kezdi) */}
+          {/* SOFŐR-LISTA (a szerver a leggyengébbel kezdi) */}
           <Text style={styles.sectionTitle}>
-            Munkatársak {data?.staff?.length ? `(${data.staff.length})` : ""}
+            {t("compliance.drivers")} {data?.staff?.length ? `(${data.staff.length})` : ""}
           </Text>
 
           {data?.staff?.length ? (
@@ -345,7 +368,7 @@ const ComplianceScreen = ({ navigation }) => {
             <View style={styles.emptyCard}>
               <MaterialCommunityIcons name="account-off-outline" size={36} color="#94a3b8" />
               <Text style={styles.emptyText}>
-                Nincs olyan munkatárs, akinek az adatfeltöltését mérni lehetne.
+                {t("compliance.noDrivers")}
               </Text>
             </View>
           )}
@@ -449,11 +472,20 @@ const styles = StyleSheet.create({
   },
   cardTitle: { fontSize: 15, fontWeight: "800", color: "#0f172a" },
   cardSub: { fontSize: 11.5, color: "#64748b", marginTop: 2, marginBottom: 14 },
-  chartRow: { flexDirection: "row", alignItems: "flex-end", gap: 2, height: 118 },
+  chartRow: { flexDirection: "row", alignItems: "flex-end", gap: 2, height: 100 },
+  chartAxis: { height: 16, marginTop: 4 },
+  chartAxisLabel: {
+    position: "absolute",
+    width: 48,
+    marginLeft: -24,
+    textAlign: "center",
+    fontSize: 10,
+    color: "#94a3b8",
+    fontWeight: "600",
+  },
   chartCol: { flex: 1, alignItems: "center", justifyContent: "flex-end" },
   chartBarTrack: { height: 96, justifyContent: "flex-end", width: "100%", alignItems: "center" },
   chartBar: { width: "76%", minWidth: 3, borderRadius: 3 },
-  chartLabel: { fontSize: 9, color: "#94a3b8", marginTop: 5, fontWeight: "600" },
 
   sectionTitle: {
     color: "#94a3b8",
@@ -465,7 +497,7 @@ const styles = StyleSheet.create({
     marginLeft: 4,
   },
 
-  // Munkatárs-kártya (fehér, master téma)
+  // Sofőr-kártya (fehér, master téma)
   staffCard: {
     backgroundColor: "#ffffff",
     borderRadius: 20,

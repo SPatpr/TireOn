@@ -4,6 +4,7 @@
 // Mindig EZ a képernyő töltődik be a kerékadatokhoz. A route.params
 // `vehicleType` alapján dinamikusan a megfelelő blueprintet rajzolja:
 //   • truck            → <TruckBlueprint />   (6 kerék)
+//   • car              → <CarBlueprint />     (4 kerék)
 //   • trailer / trailer_*→ <TrailerBlueprint /> (4 kerék)
 //
 // A kerék-állapotok pozíció-kulcs szerint tárolódnak; a kattintás,
@@ -12,8 +13,8 @@
 // =============================================================
 
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Alert, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
   getStockTires,
@@ -28,9 +29,13 @@ import OdometerModal from "../../components/OdometerModal";
 import RotateTireModal from "../../components/RotateTireModal";
 import TireStatsModal from "../../components/TireStatsModal";
 import { useToast } from "../../components/ToastProvider";
+import { useTranslation } from "react-i18next";
+import { getCompanySettings } from "../../api/companyAPI";
+import { getProfile } from "../../api/profileApi";
+import { canViewVehicleStats } from "../../lib/permissions";
 import { hapticError, hapticSuccess } from "../../lib/haptics";
 import WarehouseTireModal from "../../components/WarehouseTireModal";
-import { DEFAULT_TIRE_LIMITS } from "../../lib/tireLimits";
+import { DEFAULT_TIRE_LIMITS, parseMeasurement } from "../../lib/tireLimits";
 import { ACC, getTireDisplayStatus, STATUS } from "./components/blueprintCore";
 import TrailerBlueprint, {
   getTrailerDemo,
@@ -40,25 +45,51 @@ import TrailerBlueprint, {
 import TruckBlueprint, {
   DEMO_TIRES as TRUCK_DEMO,
   LABELS as TRUCK_LABELS,
-  TYPE_LABEL as TRUCK_TYPE,
+  typeLabel as TRUCK_TYPE,
 } from "./components/TruckBlueprint";
+import CarBlueprint, {
+  DEMO_TIRES as CAR_DEMO,
+  LABELS as CAR_LABELS,
+  typeLabel as CAR_TYPE,
+} from "./components/CarBlueprint";
 import { friendlyMessage } from "../../lib/errorMessages";
 import { log } from "../../lib/logger";
 
-// Kamion-konfiguráció statikus; a pótkocsié az axleCount alapján generálódik.
+// Kamion- és autó-konfiguráció statikus; a pótkocsié az axleCount alapján generálódik.
 const TRUCK_CONFIG = {
   Blueprint: TruckBlueprint, labels: TRUCK_LABELS, demo: TRUCK_DEMO, typeLabel: TRUCK_TYPE,
+};
+const CAR_CONFIG = {
+  Blueprint: CarBlueprint, labels: CAR_LABELS, demo: CAR_DEMO, typeLabel: CAR_TYPE,
 };
 
 const TiresScreen = ({ navigation, route }) => {
   const toast = useToast();
+  const { t, i18n } = useTranslation();
   const plateNumber = route?.params?.plateNumber || "ABC-123";
   const vehicleId = route?.params?.vehicleId ?? null;
   const vehicleType = route?.params?.vehicleType ?? "default";
   const model = route?.params?.model || null;
   const readOnly = route?.params?.readOnly ?? false; // sofőr: csak olvasás
+  const focusPosition = route?.params?.focusPosition ?? null; // riasztásból érkezve (FIX-24)
   const currentKm = route?.params?.currentKm ?? null; // odométer-validációhoz
   const isTrailer = (vehicleType ?? "").startsWith("trailer");
+
+  // Jármű statisztika ikon a fejlécben (A5): a cég flagje + szerepkör dönt
+  const [canStats, setCanStats] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const profile = await getProfile();
+        const settings = await getCompanySettings(profile?.company_id ?? null);
+        if (alive) setCanStats(!!vehicleId && canViewVehicleStats(profile?.role, settings));
+      } catch {
+        if (alive) setCanStats(false);
+      }
+    })();
+    return () => { alive = false; };
+  }, [vehicleId]);
   const axleCount = isTrailer ? Math.min(3, Math.max(1, Number(route?.params?.axleCount) || 2)) : null;
   // Ikerkerék: oldalanként 2-2 kerék (csak pótkocsinál értelmezett)
   const twinWheels = isTrailer ? !!route?.params?.twinWheels : false;
@@ -75,11 +106,13 @@ const TiresScreen = ({ navigation, route }) => {
         Blueprint: TrailerBlueprint,
         labels: layout.labels,
         demo: getTrailerDemo(axleSpec, twinWheels),
-        typeLabel: trailerTypeLabel(axleSpec, twinWheels),
+        typeLabel: () => trailerTypeLabel(axleSpec, twinWheels),
       };
     }
-    return TRUCK_CONFIG;
-  }, [isTrailer, axleSpec, twinWheels]);
+    return vehicleType === "car" ? CAR_CONFIG : TRUCK_CONFIG;
+    // i18n.language: nyelvváltáskor a pótkocsi-feliratok is újraépülnek
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isTrailer, axleSpec, twinWheels, vehicleType, i18n.language]);
   const Blueprint = config.Blueprint;
 
   const [tires, setTires] = useState(config.demo);
@@ -128,6 +161,13 @@ const TiresScreen = ({ navigation, route }) => {
               status: row.operational_status ?? "good",
               has_damage: !!row.has_damage,
               mileage: row.accumulated_mileage ?? 0,
+              // Azonosító adatok a „Kerék adatai” lapra (FIX-33)
+              brand: row.brand ?? null,
+              model: row.model ?? null,
+              size: row.size ?? null,
+              serial: row.serial_number ?? null,
+              dot: row.dot_number ?? null,
+              lastInspection: row.last_inspection_date ?? null,
             };
           }
         });
@@ -139,6 +179,17 @@ const TiresScreen = ({ navigation, route }) => {
   }, [vehicleId, config]);
 
   useEffect(() => { loadTires(); }, [loadTires]);
+
+  // Riasztásról érkezve (FIX-24): a betöltés után EGYSZER megnyitjuk az
+  // érintett kerék lapját – ettől a rajzon is kiemelt lesz
+  const focusedRef = useRef(null);
+  useEffect(() => {
+    if (!focusPosition || focusedRef.current === focusPosition) return;
+    if (!tires?.[focusPosition]) return;
+    focusedRef.current = focusPosition;
+    setSelectedId(focusPosition);
+    setModalVisible(true);
+  }, [focusPosition, tires]);
 
   // Visszatéréskor (pl. AddTire képernyőről) frissítünk
   useEffect(() => {
@@ -189,6 +240,25 @@ const TiresScreen = ({ navigation, route }) => {
     }
   };
 
+  // FIX-31: a raktári listában egy koppintás eddig azonnal felszerelte a
+  // gumit – most előbb rákérdezünk (a modal „buta” marad, a döntés itt van)
+  const confirmMountStock = (stockTire) => {
+    const pos = emptyPos;
+    if (!pos || !stockTire) return;
+    const name =
+      [stockTire.brand, stockTire.model].filter(Boolean).join(" ") ||
+      stockTire.serial_number ||
+      t("tires.selectedTire");
+    Alert.alert(
+      t("tires.mountTitle"),
+      `${t("tires.mountAsk", { pos: config.labels[pos] ?? pos })}\n${name}${stockTire.size ? ` · ${stockTire.size}` : ""}`,
+      [
+        { text: t("common.cancel"), style: "cancel" },
+        { text: t("tires.mount"), onPress: () => handleMountStock(stockTire) },
+      ],
+    );
+  };
+
   const handleMountStock = async (stockTire) => {
     const pos = emptyPos;
     if (!pos) return;
@@ -204,6 +274,12 @@ const TiresScreen = ({ navigation, route }) => {
           pressure: bar,
           tread: mm,
           status: stockTire.operational_status ?? "good",
+          brand: stockTire.brand ?? null,
+          model: stockTire.model ?? null,
+          size: stockTire.size ?? null,
+          serial: stockTire.serial_number ?? null,
+          dot: stockTire.dot_number ?? null,
+          lastInspection: null,
         },
       }));
       hapticSuccess();
@@ -275,7 +351,7 @@ const TiresScreen = ({ navigation, route }) => {
       setRotateVisible(false);
       setRotateSource(null);
       hapticSuccess();
-      toast.success("Kerék áthelyezve");
+      toast.success(t("tires.moved"));
     } catch (err) {
       hapticError();
       toast.error(friendlyMessage(err, "tire.rotate"));
@@ -302,7 +378,7 @@ const TiresScreen = ({ navigation, route }) => {
       setRotateVisible(false);
       setRotateSource(null);
       hapticSuccess();
-      toast.success("A kerék visszakerült a raktárba");
+      toast.success(t("tires.toStock"));
     } catch (err) {
       hapticError();
       toast.error(friendlyMessage(err, "tire.unmount"));
@@ -311,22 +387,22 @@ const TiresScreen = ({ navigation, route }) => {
     }
   };
 
-  const handleSave = async ({ id, pressure, tread, status, hasDamage, damageBase64 }) => {
+  const handleSave = async ({ id, pressure, tread, hasDamage, damageBase64 }) => {
     setIsSaving(true);
     try {
       if (vehicleId) {
-        await updateTireData(vehicleId, id, { pressure, tread, status, hasDamage, damageBase64 });
+        await updateTireData(vehicleId, id, { pressure, tread, hasDamage, damageBase64 });
       }
-      const bar = parseFloat(pressure) || null;
-      const mm  = parseFloat(tread)    || null;
+      const bar = parseMeasurement(pressure);
+      const mm  = parseMeasurement(tread);
       setTires((prev) => ({
         ...prev,
-        [id]: { ...prev[id], pressure: bar, tread: mm, status, has_damage: !!hasDamage },
+        [id]: { ...prev[id], pressure: bar, tread: mm, has_damage: !!hasDamage },
       }));
       setModalVisible(false);
       setSelectedId(null);
       hapticSuccess(); // tapintható „mentve" – a blueprinten ismételt művelet
-      toast.success("Kerék mentve");
+      toast.success(t("tires.saved"));
     } catch (err) {
       log.error("Tire save error", err);
       hapticError();
@@ -340,25 +416,48 @@ const TiresScreen = ({ navigation, route }) => {
     <SafeAreaView style={styles.container}>
       {/* FEJLÉC – dinamikus modell + típus */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation?.goBack()} style={styles.backBtn}>
+        <TouchableOpacity
+          onPress={() => navigation?.goBack()}
+          style={styles.backBtn}
+          accessibilityRole="button"
+          accessibilityLabel={t("common.back")}
+        >
           <MaterialCommunityIcons name="chevron-left" size={32} color="white" />
         </TouchableOpacity>
+        {/* FIX-21: cím = rendszám, alcím = típus (max. 2 sor), a számlálók a
+            cím alatt – eddig a fogaskerék alá csúsztak, a cím csonkult */}
         <View style={styles.headerTextContainer}>
-          <Text style={styles.headerTitle} numberOfLines={1}>{model || plateNumber}</Text>
-          <Text style={styles.headerSubtitle}>{config.typeLabel} · Diagnosztika</Text>
+          <Text style={styles.headerTitle} numberOfLines={1}>{plateNumber || model}</Text>
+          <Text style={styles.headerSubtitle} numberOfLines={2}>
+            {[plateNumber && model && model !== plateNumber ? model : null, config.typeLabel()]
+              .filter(Boolean)
+              .join(" · ")}
+          </Text>
+          <View style={styles.counts}>
+            {[
+              { key: "ok",   color: STATUS.good.color,     count: counts.ok },
+              { key: "warn", color: STATUS.warning.color,  count: counts.warn },
+              { key: "crit", color: STATUS.critical.color, count: counts.crit },
+            ].map(({ key, color, count }) => (
+              <View key={key} style={styles.countItem}>
+                <View style={[styles.pip, { backgroundColor: color }]} />
+                <Text style={styles.countText}>{count}</Text>
+              </View>
+            ))}
+          </View>
         </View>
-        <View style={styles.counts}>
-          {[
-            { key: "ok",   color: STATUS.good.color,     count: counts.ok },
-            { key: "warn", color: STATUS.warning.color,  count: counts.warn },
-            { key: "crit", color: STATUS.critical.color, count: counts.crit },
-          ].map(({ key, color, count }) => (
-            <View key={key} style={styles.countItem}>
-              <View style={[styles.pip, { backgroundColor: color }]} />
-              <Text style={styles.countText}>{count}</Text>
-            </View>
-          ))}
-        </View>
+        {canStats && (
+          <TouchableOpacity
+            onPress={() => navigation?.navigate("VehicleStats", { vehicleId })}
+            style={styles.statsBtn}
+            accessibilityRole="button"
+            accessibilityLabel={t("tires.vehicleStats")}
+          >
+            <MaterialCommunityIcons name="chart-line" size={22} color="#39e6ff" />
+          </TouchableOpacity>
+        )}
+        {/* hely a globális fogaskerék-gombnak, hogy ne takarjon semmit */}
+        <View style={styles.fabGap} />
       </View>
 
       {/* MÓD VÁLTÓ – nyomás (bar) vs. profilmélység (mm) */}
@@ -392,7 +491,7 @@ const TiresScreen = ({ navigation, route }) => {
           onPress={() => setOdometerVisible(true)}
         >
           <MaterialCommunityIcons name="clipboard-list-outline" size={20} color="#fff" />
-          <Text style={styles.inspectBtnText}>Új mérés indítása</Text>
+          <Text style={styles.inspectBtnText}>{t("tires.newInspection")}</Text>
           <MaterialCommunityIcons name="arrow-right" size={18} color={ACC} />
         </TouchableOpacity>
       )}
@@ -448,7 +547,7 @@ const TiresScreen = ({ navigation, route }) => {
         positionLabel={emptyPos ? config.labels[emptyPos] : null}
         tires={stockTires}
         loading={stockLoading}
-        onSelect={handleMountStock}
+        onSelect={confirmMountStock}
         onClose={() => { setWarehouseVisible(false); setEmptyPos(null); }}
       />
 
@@ -467,6 +566,8 @@ const TiresScreen = ({ navigation, route }) => {
           style={styles.fab}
           onPress={() => navigation?.navigate("AddTire", { vehicleId, plateNumber, vehicleType, axleCount, twinWheels, axleConfig })}
           activeOpacity={0.8}
+          accessibilityRole="button"
+          accessibilityLabel={t("tires.addTire")}
         >
           <MaterialCommunityIcons name="plus" size={28} color="white" />
         </TouchableOpacity>
@@ -475,9 +576,9 @@ const TiresScreen = ({ navigation, route }) => {
       {/* JELMAGYARÁZAT */}
       <View style={styles.legendContainer}>
         {[
-          { color: STATUS.good.color,     label: "Megfelelő" },
-          { color: STATUS.warning.color,  label: "Korrigálandó" },
-          { color: STATUS.critical.color, label: "Kritikus" },
+          { color: STATUS.good.color,     label: t("tires.legendGood") },
+          { color: STATUS.warning.color,  label: t("tires.legendWarn") },
+          { color: STATUS.critical.color, label: t("tires.legendCrit") },
         ].map(({ color, label }) => (
           <View key={label} style={styles.legendItem}>
             <View style={[styles.legendDot, { backgroundColor: color }]} />
@@ -507,10 +608,12 @@ const styles = StyleSheet.create({
     color: "#475569",
     fontSize: 11,
     textTransform: "uppercase",
-    letterSpacing: 2,
+    letterSpacing: 1.2,
     marginTop: 3,
   },
-  counts: { flexDirection: "row", gap: 12, alignItems: "center" },
+  fabGap: { width: 52 },
+  statsBtn: { width: 44, height: 44, alignItems: "center", justifyContent: "center", marginRight: 4 },
+  counts: { flexDirection: "row", gap: 12, alignItems: "center", marginTop: 6 },
   countItem: { flexDirection: "row", alignItems: "center", gap: 5 },
   pip: { width: 7, height: 7, borderRadius: 3.5 },
   countText: { fontFamily: "monospace", fontSize: 12, color: "#9fc2e8" },

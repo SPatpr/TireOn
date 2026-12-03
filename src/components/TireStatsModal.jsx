@@ -12,20 +12,14 @@ import {
   View,
 } from "react-native";
 import { DEFAULT_TIRE_LIMITS, validateTireValues } from "../lib/tireLimits";
-import { STATUS_TRIAD } from "../theme/status";
 import BottomSheet from "./BottomSheet";
-
-// Fehér kártyán → a triád "solid" változata (azonos HUE, mint a blueprint LED-ek)
-const STATUS_OPTIONS = [
-  { value: "good",     label: "Megfelelő", color: STATUS_TRIAD.good.solid,     bg: STATUS_TRIAD.good.bg },
-  { value: "warning",  label: "Figyelem",  color: STATUS_TRIAD.warning.solid,  bg: STATUS_TRIAD.warning.bg },
-  { value: "critical", label: "Kritikus",  color: STATUS_TRIAD.critical.solid, bg: STATUS_TRIAD.critical.bg },
-];
+import { useTranslation } from "react-i18next";
+import { formatDate, formatNumber } from "../lib/format";
 
 const TireStatsModal = ({ visible, onClose, tire, onSave, isSaving, limits = DEFAULT_TIRE_LIMITS, readOnly = false, onRotate = null }) => {
+  const { t } = useTranslation();
   const [pressure, setPressure] = useState("");
   const [tread,    setTread]    = useState("");
-  const [status,   setStatus]   = useState("good");
   const [errors,   setErrors]   = useState({});
   const [hasDamage,   setHasDamage]   = useState(false);
   const [damagePhoto, setDamagePhoto] = useState(null); // { uri, base64 }
@@ -34,7 +28,6 @@ const TireStatsModal = ({ visible, onClose, tire, onSave, isSaving, limits = DEF
     if (tire) {
       setPressure(tire.pressure != null ? String(tire.pressure) : "");
       setTread(tire.tread       != null ? String(tire.tread)    : "");
-      setStatus(tire.status ?? "good");
       setErrors({});
       setHasDamage(!!tire.has_damage);
       setDamagePhoto(null);
@@ -43,10 +36,10 @@ const TireStatsModal = ({ visible, onClose, tire, onSave, isSaving, limits = DEF
 
   // Sérülés-fotó kamerából vagy galériából
   const pickDamagePhoto = () => {
-    Alert.alert("Sérülés fotó", "Honnan töltöd fel?", [
-      { text: "Kamera", onPress: () => launchDamage("camera") },
-      { text: "Galéria", onPress: () => launchDamage("library") },
-      { text: "Mégse", style: "cancel" },
+    Alert.alert(t("tireSheet.damagePhoto"), t("tireSheet.uploadFrom"), [
+      { text: t("tireSheet.camera"), onPress: () => launchDamage("camera") },
+      { text: t("tireSheet.gallery"), onPress: () => launchDamage("library") },
+      { text: t("common.cancel"), style: "cancel" },
     ]);
   };
 
@@ -55,7 +48,7 @@ const TireStatsModal = ({ visible, onClose, tire, onSave, isSaving, limits = DEF
       const perm = source === "camera"
         ? await ImagePicker.requestCameraPermissionsAsync()
         : await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) { Alert.alert("Hiba", "Nincs engedély a kamerához/galériához."); return; }
+      if (!perm.granted) { Alert.alert(t("common.error"), t("tireSheet.noPermission")); return; }
       const res = source === "camera"
         ? await ImagePicker.launchCameraAsync({ quality: 0.7, base64: true, allowsEditing: true })
         : await ImagePicker.launchImageLibraryAsync({ quality: 0.7, base64: true, allowsEditing: true });
@@ -63,7 +56,7 @@ const TireStatsModal = ({ visible, onClose, tire, onSave, isSaving, limits = DEF
         setDamagePhoto({ uri: res.assets[0].uri, base64: res.assets[0].base64 });
       }
     } catch {
-      Alert.alert("Hiba", "Nem sikerült a kép kiválasztása.");
+      Alert.alert(t("common.error"), t("tireSheet.pickFailed"));
     }
   };
 
@@ -79,33 +72,55 @@ const TireStatsModal = ({ visible, onClose, tire, onSave, isSaving, limits = DEF
       id: tire.id,
       pressure,
       tread,
-      status,
       hasDamage,
       damageBase64: hasDamage ? damagePhoto?.base64 ?? null : null,
     });
   };
+
+  const infoRows = [
+    [t("tireSheet.infoTire"), [tire?.brand, tire?.model].filter(Boolean).join(" ")],
+    [t("tireSheet.infoSize"), tire?.size],
+    [t("tireSheet.infoSerial"), tire?.serial],
+    ["DOT", tire?.dot],
+    [t("tireSheet.infoLastInspection"), tire?.lastInspection ? formatDate(tire.lastInspection) : null],
+  ].filter(([, v]) => v);
 
   return (
     <BottomSheet visible={visible} onClose={onClose} scroll>
       <View style={styles.content}>
           {/* FEJLÉC */}
           <View style={styles.header}>
-            <Text style={styles.title}>{readOnly ? "Kerék állapota" : "Kerék adatai"}</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.title}>{readOnly ? t("tireSheet.titleReadonly") : t("tireSheet.titleEdit")}</Text>
+              {tire?.position ? <Text style={styles.positionText}>{tire.position}</Text> : null}
+            </View>
             <TouchableOpacity onPress={onClose} style={styles.closeBtn} hitSlop={12}>
               <Text style={styles.closeX}>✕</Text>
             </TouchableOpacity>
           </View>
 
+          {/* AZONOSÍTÓ ADATOK (FIX-33) – csak ami ki van töltve */}
+          {infoRows.length > 0 && (
+            <View style={styles.infoCard}>
+              {infoRows.map(([label, value]) => (
+                <View key={label} style={styles.infoRow}>
+                  <Text style={styles.infoLabel}>{label}</Text>
+                  <Text style={styles.infoValue} numberOfLines={1}>{value}</Text>
+                </View>
+              ))}
+            </View>
+          )}
+
           {/* NYOMÁS */}
           <View style={styles.row}>
-            <Text style={styles.label}>Nyomás:</Text>
+            <Text style={styles.label}>{t("tireSheet.pressure")}</Text>
             <View style={[styles.inputWrapper, errors.pressure && styles.inputWrapperError]}>
               <TextInput
                 value={String(pressure)}
                 onChangeText={(v) => { setPressure(v); setErrors((e) => ({ ...e, pressure: undefined })); }}
                 style={styles.input}
                 keyboardType="decimal-pad"
-                placeholder="pl. 9.2"
+                placeholder={t("tireSheet.pressurePh")}
                 placeholderTextColor="#adb5bd"
                 editable={!readOnly}
               />
@@ -116,14 +131,14 @@ const TireStatsModal = ({ visible, onClose, tire, onSave, isSaving, limits = DEF
 
           {/* FUTÓFELÜLET */}
           <View style={styles.row}>
-            <Text style={styles.label}>Futófelület:</Text>
+            <Text style={styles.label}>{t("tireSheet.tread")}</Text>
             <View style={[styles.inputWrapper, errors.tread && styles.inputWrapperError]}>
               <TextInput
                 value={String(tread)}
                 onChangeText={(v) => { setTread(v); setErrors((e) => ({ ...e, tread: undefined })); }}
                 style={styles.input}
                 keyboardType="decimal-pad"
-                placeholder="pl. 8"
+                placeholder={t("tireSheet.treadPh")}
                 placeholderTextColor="#adb5bd"
                 editable={!readOnly}
               />
@@ -136,46 +151,20 @@ const TireStatsModal = ({ visible, onClose, tire, onSave, isSaving, limits = DEF
           {tire?.mileage != null && (
             <View style={styles.mileageRow}>
               <MaterialCommunityIcons name="road-variant" size={18} color="#64748b" />
-              <Text style={styles.mileageLabel}>Futásteljesítmény</Text>
+              <Text style={styles.mileageLabel}>{t("tireSheet.mileage")}</Text>
               <Text style={styles.mileageValue}>
-                {Number(tire.mileage).toLocaleString("hu-HU")} km
+                {formatNumber(Number(tire.mileage))} km
               </Text>
             </View>
           )}
-
-          {/* STÁTUSZ */}
-          <Text style={styles.statusLabel}>Állapot</Text>
-          <View style={styles.statusRow}>
-            {STATUS_OPTIONS.map((opt) => {
-              const isActive = status === opt.value;
-              return (
-                <TouchableOpacity
-                  key={opt.value}
-                  onPress={() => !readOnly && setStatus(opt.value)}
-                  disabled={readOnly}
-                  style={[
-                    styles.statusBtn,
-                    { borderColor: opt.color },
-                    isActive && { backgroundColor: opt.bg },
-                    readOnly && !isActive && { opacity: 0.4 },
-                  ]}
-                >
-                  <View style={[styles.statusDot, { backgroundColor: opt.color }]} />
-                  <Text style={[styles.statusBtnText, { color: isActive ? opt.color : "#94a3b8" }]}>
-                    {opt.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
 
           {/* ── SÉRÜLÉS-JELENTÉS (feltételes) ── */}
           {!readOnly && (
             <>
               <View style={styles.damageRow}>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.damageTitle}>Sérülés észlelhető</Text>
-                  <Text style={styles.damageSub}>Szövethiba, szálszakadás, vágás</Text>
+                  <Text style={styles.damageTitle}>{t("tireSheet.damageTitle")}</Text>
+                  <Text style={styles.damageSub}>{t("tireSheet.damageSub")}</Text>
                 </View>
                 <Switch
                   value={hasDamage}
@@ -191,7 +180,7 @@ const TireStatsModal = ({ visible, onClose, tire, onSave, isSaving, limits = DEF
                   <TouchableOpacity style={styles.damageBtn} onPress={pickDamagePhoto} activeOpacity={0.8}>
                     <MaterialCommunityIcons name="camera-plus-outline" size={20} color="#dc2626" />
                     <Text style={styles.damageBtnText}>
-                      {damagePhoto ? "Másik fénykép választása" : "Fénykép feltöltése a sérülésről"}
+                      {damagePhoto ? t("tireSheet.photoOther") : t("tireSheet.photoUpload")}
                     </Text>
                   </TouchableOpacity>
                   {damagePhoto && (
@@ -211,7 +200,7 @@ const TireStatsModal = ({ visible, onClose, tire, onSave, isSaving, limits = DEF
           {readOnly && tire?.has_damage && (
             <View style={styles.damageReadonly}>
               <MaterialCommunityIcons name="alert-octagon-outline" size={18} color="#dc2626" />
-              <Text style={styles.damageReadonlyText}>Sérülés jelentve erre a kerékre</Text>
+              <Text style={styles.damageReadonlyText}>{t("tireSheet.damageReported")}</Text>
             </View>
           )}
 
@@ -225,7 +214,7 @@ const TireStatsModal = ({ visible, onClose, tire, onSave, isSaving, limits = DEF
               activeOpacity={0.8}
             >
               <MaterialCommunityIcons name="rotate-3d-variant" size={19} color="#0A2342" />
-              <Text style={styles.rotateBtnText}>Kerék forgatása / Áthelyezése</Text>
+              <Text style={styles.rotateBtnText}>{t("tireSheet.rotate")}</Text>
             </TouchableOpacity>
           )}
 
@@ -233,7 +222,7 @@ const TireStatsModal = ({ visible, onClose, tire, onSave, isSaving, limits = DEF
           {readOnly ? (
             <View style={styles.readOnlyNote}>
               <Text style={styles.readOnlyNoteText}>
-                Csak megtekintés – a módosításhoz menedzseri jogosultság szükséges.
+                {t("tireSheet.readonlyHint")}
               </Text>
             </View>
           ) : (
@@ -243,7 +232,7 @@ const TireStatsModal = ({ visible, onClose, tire, onSave, isSaving, limits = DEF
               disabled={isSaving}
             >
               <Text style={styles.saveBtnText}>
-                {isSaving ? "Mentés..." : "Változtatások mentése"}
+                {isSaving ? t("tireSheet.saving") : t("tireSheet.saveChanges")}
               </Text>
             </TouchableOpacity>
           )}
@@ -267,6 +256,17 @@ const styles = StyleSheet.create({
     fontWeight: "bold",
     color: "#0A2342",
   },
+  positionText: { fontSize: 14, color: "#64748b", fontWeight: "600", marginTop: 2 },
+  infoCard: {
+    backgroundColor: "#f8fafc",
+    borderRadius: 12,
+    paddingVertical: 6,
+    paddingHorizontal: 14,
+    marginBottom: 18,
+  },
+  infoRow: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 5, gap: 12 },
+  infoLabel: { fontSize: 13.5, color: "#64748b", fontWeight: "600" },
+  infoValue: { fontSize: 14, color: "#0A2342", fontWeight: "700", flexShrink: 1, textAlign: "right" },
   closeBtn: {
     width: 28,
     height: 28,
@@ -349,41 +349,6 @@ const styles = StyleSheet.create({
   },
   mileageLabel: { flex: 1, fontSize: 13.5, color: "#64748b", fontWeight: "600" },
   mileageValue: { fontSize: 15, color: "#0A2342", fontWeight: "800", fontVariant: ["tabular-nums"] },
-  statusLabel: {
-    fontSize: 12,
-    color: "#94a3b8",
-    fontWeight: "600",
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
-    marginBottom: 10,
-    marginTop: 4,
-  },
-  statusRow: {
-    flexDirection: "row",
-    gap: 8,
-    marginBottom: 20,
-  },
-  statusBtn: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    paddingVertical: 10,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    backgroundColor: "white",
-    gap: 5,
-  },
-  statusDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-  },
-  statusBtnText: {
-    fontSize: 11,
-    fontWeight: "700",
-    letterSpacing: 0.2,
-  },
   // Sérülés-jelentés
   damageRow: {
     flexDirection: "row",
@@ -395,6 +360,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#fecaca",
     backgroundColor: "rgba(220,38,38,0.04)",
+    marginTop: 12,
     marginBottom: 12,
   },
   damageTitle: { fontSize: 14, fontWeight: "800", color: "#0A2342" },

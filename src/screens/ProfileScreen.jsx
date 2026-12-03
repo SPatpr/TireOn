@@ -19,17 +19,25 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import { useTranslation } from "react-i18next";
 import { signOut } from "../api/authAPI";
+import { getQueueState } from "../lib/offlineQueue";
 import { getProfile } from "../api/profileApi";
-import { ENUM_LABELS } from "../constans";
+import { enumLabel } from "../constans";
 import { LANGUAGES, setLanguage } from "../i18n";
 import { isManagerLevel, isOwner } from "../lib/permissions";
 import { supabase } from "../lib/supabase";
 import { friendlyMessage } from "../lib/errorMessages";
 import { log } from "../lib/logger";
+import { FONT_SCALE_MAX } from "../lib/fontScale";
+import { CONTENT_MAX_WIDTH } from "../theme/layout";
+import { syncPushLanguage } from "../lib/pushNotifications";
 
 const DARK = "#0A2342";
 const NAVY = "#0A2342";
+// Régi (TireOn) kulcs marad, hogy a mentett beállítások ne vesszenek el
 const SETTINGS_KEY = "tireon:settings";
+
+// Az avatars tároló által elfogadott képtípusok → fájlkiterjesztés
+const AVATAR_TYPES = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
 const DEFAULT_SETTINGS = {
   notifications: true,
   language: "hu",
@@ -61,7 +69,7 @@ const Segmented = ({ options, value, onChange }) => (
           onPress={() => onChange(opt.value)}
           activeOpacity={0.8}
         >
-          <Text style={[styles.segmentText, active && styles.segmentTextActive]}>{opt.label}</Text>
+          <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={[styles.segmentText, active && styles.segmentTextActive]}>{opt.label}</Text>
         </TouchableOpacity>
       );
     })}
@@ -81,8 +89,8 @@ const SettingRow = ({ icon, label, sub, right, onPress, divider }) => {
         <MaterialCommunityIcons name={icon} size={20} color={NAVY} />
       </View>
       <View style={{ flex: 1 }}>
-        <Text style={styles.rowLabel}>{label}</Text>
-        {sub ? <Text style={styles.rowSub}>{sub}</Text> : null}
+        <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.rowLabel}>{label}</Text>
+        {sub ? <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.rowSub}>{sub}</Text> : null}
       </View>
       {right}
     </Wrapper>
@@ -114,7 +122,6 @@ const ProfileScreen = ({ navigation }) => {
     email: "",
     phone_number: "",
     license_number: "",
-    role: "",
     avatar_url: null,
   });
 
@@ -144,11 +151,10 @@ const ProfileScreen = ({ navigation }) => {
         setRawRole(data.role);
         setFormData({
           id: data.id,
-          full_name: data.full_name || "Névtelen Felhasználó",
+          full_name: data.full_name || t("profile.unnamed"),
           email: user.email || "",
           phone_number: data.phone_number || "Nincs megadva",
           license_number: data.license_number || "Nincs megadva",
-          role: ENUM_LABELS.hu.user_role[data.role] || data.role,
           avatar_url: data.avatar_url,
         });
 
@@ -171,10 +177,10 @@ const ProfileScreen = ({ navigation }) => {
 
   // --- AVATAR KEZELÉS (megtartva) ---
   const showImageOptions = () => {
-    Alert.alert("Profilkép módosítása", "Válassz egy lehetőséget:", [
-      { text: "Kamera megnyitása", onPress: takePhoto },
-      { text: "Választás galériából", onPress: pickImage },
-      { text: "Mégse", style: "cancel" },
+    Alert.alert(t("profile.avatarTitle"), t("profile.avatarChoose"), [
+      { text: t("profile.openCamera"), onPress: takePhoto },
+      { text: t("profile.fromGallery"), onPress: pickImage },
+      { text: t("profile.cancel"), style: "cancel" },
     ]);
   };
 
@@ -182,14 +188,14 @@ const ProfileScreen = ({ navigation }) => {
     try {
       const perm = await ImagePicker.requestCameraPermissionsAsync();
       if (perm.status !== "granted") {
-        Alert.alert("Hiba", "Nem adtál engedélyt a kamera használatára.");
+        Alert.alert(t("profile.error"), t("profile.noCameraPerm"));
         return;
       }
       const result = await ImagePicker.launchCameraAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true, aspect: [1, 1], quality: 0.5,
       });
-      if (!result.canceled) uploadAvatar(result.assets[0].uri);
+      if (!result.canceled) uploadAvatar(result.assets[0]);
     } catch (error) {
       log.error("Kamera hiba", error);
     }
@@ -199,34 +205,35 @@ const ProfileScreen = ({ navigation }) => {
     try {
       const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (perm.status !== "granted") {
-        Alert.alert("Hiba", "Nem adtál engedélyt a galéria elérésére.");
+        Alert.alert(t("profile.error"), t("profile.noGalleryPerm"));
         return;
       }
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true, aspect: [1, 1], quality: 0.5,
       });
-      if (!result.canceled) uploadAvatar(result.assets[0].uri);
+      if (!result.canceled) uploadAvatar(result.assets[0]);
     } catch (error) {
       log.error("Galéria hiba", error);
     }
   };
 
-  const uploadAvatar = async (pickedUri) => {
+  const uploadAvatar = async (asset) => {
     try {
       setUploading(true);
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
 
-      const fileExt = pickedUri.split(".").pop();
-      const filePath = `${user.id}/${Date.now()}.${fileExt}`;
-      const response = await fetch(pickedUri);
-      const blob = await response.blob();
-      const arrayBuffer = await new Response(blob).arrayBuffer();
+      // A típust a képválasztó adja: a helyi fájl blob.type-ja RN-ben
+      // "application/octet-stream", amit a tároló elutasít.
+      const contentType = AVATAR_TYPES[asset.mimeType] ? asset.mimeType : "image/jpeg";
+      const filePath = `${user.id}/${Date.now()}.${AVATAR_TYPES[contentType]}`;
+      const response = await fetch(asset.uri);
+      const arrayBuffer = await response.arrayBuffer();
 
       const { error: uploadError } = await supabase.storage
         .from("avatars")
-        .upload(filePath, arrayBuffer, { contentType: blob.type, upsert: true });
+        .upload(filePath, arrayBuffer, { contentType, upsert: true });
       if (uploadError) throw uploadError;
 
       const { data: { publicUrl } } = supabase.storage.from("avatars").getPublicUrl(filePath);
@@ -236,10 +243,10 @@ const ProfileScreen = ({ navigation }) => {
       if (updateError) throw updateError;
 
       setFormData((f) => ({ ...f, avatar_url: publicUrl }));
-      Alert.alert("Siker", "Profilkép sikeresen frissítve!");
+      Alert.alert(t("profile.success"), t("profile.avatarUpdated"));
     } catch (error) {
       log.error("Feltöltési hiba", error);
-      Alert.alert("Hiba", "Nem sikerült feltölteni a képet.");
+      Alert.alert(t("profile.error"), t("profile.avatarUploadFailed"));
     } finally {
       setUploading(false);
     }
@@ -263,7 +270,7 @@ const ProfileScreen = ({ navigation }) => {
       setFormData((f) => ({ ...f, phone_number: newPhone.trim() || "Nincs megadva" }));
       setPhoneOpen(false);
     } catch (error) {
-      Alert.alert("Hiba", friendlyMessage(error, "profile.update"));
+      Alert.alert(t("profile.error"), friendlyMessage(error, "profile.update"));
     } finally {
       setSavingPhone(false);
     }
@@ -272,11 +279,11 @@ const ProfileScreen = ({ navigation }) => {
   // Jelszó módosítása
   const savePassword = async () => {
     if (newPw.length < 6) {
-      Alert.alert("Túl rövid", "A jelszónak legalább 6 karakter hosszúnak kell lennie.");
+      Alert.alert(t("profile.pwTooShortTitle"), t("profile.pwTooShort"));
       return;
     }
     if (newPw !== confirmPw) {
-      Alert.alert("Nem egyezik", "A két jelszó nem egyezik.");
+      Alert.alert(t("profile.pwMismatchTitle"), t("profile.pwMismatch"));
       return;
     }
     setSavingPw(true);
@@ -286,25 +293,32 @@ const ProfileScreen = ({ navigation }) => {
       setPwOpen(false);
       setNewPw("");
       setConfirmPw("");
-      Alert.alert("Siker", "A jelszó sikeresen módosítva.");
+      Alert.alert(t("profile.success"), t("profile.pwChanged"));
     } catch (error) {
-      Alert.alert("Hiba", friendlyMessage(error, "auth.changePassword"));
+      Alert.alert(t("profile.error"), friendlyMessage(error, "auth.changePassword"));
     } finally {
       setSavingPw(false);
     }
   };
 
-  const handleLogout = () => {
-    Alert.alert("Kijelentkezés", "Biztosan kijelentkezel?", [
-      { text: "Mégse", style: "cancel" },
+  const handleLogout = async () => {
+    // A fel nem töltött mérések a készüléken maradnak, de csak ennek a
+    // felhasználónak a következő belépésekor töltődnek fel – erről szólunk.
+    const { pending } = await getQueueState();
+    const body =
+      pending > 0
+        ? t("profile.logoutPending", { n: pending })
+        : t("profile.logoutConfirm");
+    Alert.alert(t("profile.logout"), body, [
+      { text: t("profile.cancel"), style: "cancel" },
       {
-        text: "Kijelentkezés",
+        text: t("profile.logout"),
         style: "destructive",
         onPress: async () => {
           try {
             await signOut();
           } catch (e) {
-            Alert.alert("Hiba", friendlyMessage(e, "auth.signOut"));
+            Alert.alert(t("profile.error"), friendlyMessage(e, "auth.signOut"));
           }
         },
       },
@@ -319,12 +333,13 @@ const ProfileScreen = ({ navigation }) => {
     );
   }
 
-  const roleLine = [formData.role, company].filter(Boolean).join(" • ");
+  // A szerepkör a pillanatnyi nyelven (FIX-67) – a nyers értékből számolva
+  const roleLine = [rawRole ? enumLabel("user_role", rawRole, i18n?.language) : null, company].filter(Boolean).join(" • ");
 
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        <Text style={styles.screenTitle}>Profil</Text>
+        <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.screenTitle}>{t("profile.title")}</Text>
 
         {/* ── FELHASZNÁLÓI KÁRTYA ── */}
         <View style={styles.profileCard}>
@@ -338,7 +353,7 @@ const ProfileScreen = ({ navigation }) => {
                 <Image source={{ uri: formData.avatar_url }} style={styles.avatarCircle} />
               ) : (
                 <View style={[styles.avatarCircle, styles.avatarMono]}>
-                  <Text style={styles.monoText}>{getInitials(formData.full_name)}</Text>
+                  <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.monoText}>{getInitials(formData.full_name)}</Text>
                 </View>
               )}
               <View style={styles.cameraBadge}>
@@ -347,43 +362,43 @@ const ProfileScreen = ({ navigation }) => {
             </View>
           </TouchableOpacity>
 
-          <Text style={styles.userName}>{formData.full_name}</Text>
-          {roleLine ? <Text style={styles.userRole}>{roleLine}</Text> : null}
+          <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.userName}>{formData.full_name}</Text>
+          {roleLine ? <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.userRole}>{roleLine}</Text> : null}
 
           <View style={styles.statusPill}>
             <View style={styles.statusDot} />
-            <Text style={styles.statusText}>Aktív</Text>
+            <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.statusText}>{t("profile.active")}</Text>
           </View>
         </View>
 
         {/* ── ELÉRHETŐSÉG ── */}
-        <Text style={styles.sectionLabel}>Elérhetőség</Text>
+        <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.sectionLabel}>{t("profile.contact")}</Text>
         <View style={styles.card}>
-          <SettingRow icon="email-outline" label={formData.email || "Nincs e-mail"} sub="E-mail cím" divider />
+          <SettingRow icon="email-outline" label={formData.email || t("profile.noEmail")} sub={t("profile.emailSub")} divider />
           <SettingRow
             icon="phone-outline"
             label={formData.phone_number}
-            sub="Telefonszám"
+            sub={t("profile.phoneSub")}
             onPress={openPhoneEdit}
             right={<MaterialCommunityIcons name="pencil" size={18} color="#94a3b8" />}
             divider
           />
           <SettingRow
             icon="lock-outline"
-            label="Jelszó módosítása"
-            sub="Új jelszó beállítása"
+            label={t("profile.changePw")}
+            sub={t("profile.changePwSub")}
             onPress={() => { setNewPw(""); setConfirmPw(""); setPwOpen(true); }}
             right={<MaterialCommunityIcons name="chevron-right" size={22} color="#94a3b8" />}
           />
         </View>
 
         {/* ── BEÁLLÍTÁSOK (egy gomb → modal; a nyelv is ott van) ── */}
-        <Text style={styles.sectionLabel}>Beállítások</Text>
+        <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.sectionLabel}>{t("profile.settings")}</Text>
         <View style={styles.card}>
           <SettingRow
             icon="cog-outline"
-            label="Alkalmazás beállításai"
-            sub="Értesítések, téma, mértékegységek"
+            label={t("profile.appSettings")}
+            sub={t("profile.appSettingsSub")}
             onPress={() => setSettingsOpen(true)}
             right={<MaterialCommunityIcons name="chevron-right" size={22} color="#94a3b8" />}
           />
@@ -392,13 +407,13 @@ const ProfileScreen = ({ navigation }) => {
         {/* ── ADMINISZTRÁCIÓ (rang-specifikus) ── */}
         {(isManagerLevel(rawRole) || isOwner(rawRole)) && (
           <>
-            <Text style={styles.sectionLabel}>Adminisztráció</Text>
+            <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.sectionLabel}>{t("profile.admin")}</Text>
             <View style={styles.card}>
               {isManagerLevel(rawRole) && (
                 <SettingRow
                   icon="shield-account"
-                  label="Cégvezérlés / Adminisztráció"
-                  sub="Járművek, raktár, sofőrök, vezetőség"
+                  label={t("profile.companyControl")}
+                  sub={t("profile.companyControlSub")}
                   divider={isOwner(rawRole)}
                   onPress={() => navigation?.navigate("AdminDashboard")}
                   right={<MaterialCommunityIcons name="chevron-right" size={24} color="#94a3b8" />}
@@ -407,8 +422,8 @@ const ProfileScreen = ({ navigation }) => {
               {isOwner(rawRole) && (
                 <SettingRow
                   icon="crown-outline"
-                  label="Tulajdonosi beállítások"
-                  sub="Jogosultság-mátrix"
+                  label={t("profile.ownerSettings")}
+                  sub={t("profile.ownerSettingsSub")}
                   onPress={() => navigation?.navigate("OwnerSettings")}
                   right={<MaterialCommunityIcons name="chevron-right" size={24} color="#94a3b8" />}
                 />
@@ -421,7 +436,7 @@ const ProfileScreen = ({ navigation }) => {
         {/* ── KIJELENTKEZÉS ── */}
         <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout} activeOpacity={0.85}>
           <MaterialCommunityIcons name="logout" size={20} color="#ef4444" />
-          <Text style={styles.logoutText}>Kijelentkezés</Text>
+          <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.logoutText}>{t("profile.logout")}</Text>
         </TouchableOpacity>
 
         <View style={{ height: 24 }} />
@@ -432,17 +447,17 @@ const ProfileScreen = ({ navigation }) => {
         <View style={styles.sheetOverlay}>
           <View style={styles.sheet}>
             <View style={styles.sheetHeader}>
-              <Text style={styles.sheetTitle}>Beállítások</Text>
+              <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.sheetTitle}>{t("profile.settings")}</Text>
               <TouchableOpacity onPress={() => setSettingsOpen(false)} style={styles.sheetClose} hitSlop={12}>
-                <Text style={styles.sheetCloseX}>✕</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.sheetCloseX}>✕</Text>
               </TouchableOpacity>
             </View>
 
             <View style={styles.card}>
               <SettingRow
                 icon="bell-ring-outline"
-                label="Értesítések"
-                sub="Kritikus nyomásriasztások (Push)"
+                label={t("profile.notifications")}
+                sub={t("profile.notificationsSub")}
                 divider
                 right={
                   <Switch
@@ -462,10 +477,10 @@ const ProfileScreen = ({ navigation }) => {
                 divider
                 right={
                   <View style={styles.langCurrent}>
-                    <Text style={styles.langFlag}>
+                    <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.langFlag}>
                       {LANGUAGES.find((l) => l.code === currentLang)?.flag}
                     </Text>
-                    <Text style={styles.langCurrentText}>
+                    <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.langCurrentText}>
                       {LANGUAGES.find((l) => l.code === currentLang)?.label}
                     </Text>
                     <MaterialCommunityIcons
@@ -484,11 +499,15 @@ const ProfileScreen = ({ navigation }) => {
                       <TouchableOpacity
                         key={l.code}
                         style={[styles.langOption, active && styles.langOptionActive]}
-                        onPress={() => { setLanguage(l.code); setLangOpen(false); }}
+                        onPress={() => {
+                          // a push-értesítések nyelve is kövesse (FIX-67)
+                          setLanguage(l.code).then(syncPushLanguage).catch(() => {});
+                          setLangOpen(false);
+                        }}
                         activeOpacity={0.7}
                       >
-                        <Text style={styles.langFlag}>{l.flag}</Text>
-                        <Text style={[styles.langOptionText, active && styles.langOptionTextActive]}>
+                        <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.langFlag}>{l.flag}</Text>
+                        <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={[styles.langOptionText, active && styles.langOptionTextActive]}>
                           {l.label}
                         </Text>
                         {active && <MaterialCommunityIcons name="check" size={18} color={NAVY} />}
@@ -499,19 +518,19 @@ const ProfileScreen = ({ navigation }) => {
               )}
               <SettingRow
                 icon="palette-outline"
-                label="Téma"
+                label={t("profile.theme")}
                 divider
                 right={
                   <Segmented
                     value={settings.theme}
                     onChange={(v) => updateSetting("theme", v)}
-                    options={[{ value: "dark", label: "Sötét" }, { value: "light", label: "Világos" }]}
+                    options={[{ value: "dark", label: t("profile.dark") }, { value: "light", label: t("profile.light") }]}
                   />
                 }
               />
               <SettingRow
                 icon="gauge"
-                label="Nyomás egysége"
+                label={t("profile.pressureUnit")}
                 divider
                 right={
                   <Segmented
@@ -523,7 +542,7 @@ const ProfileScreen = ({ navigation }) => {
               />
               <SettingRow
                 icon="ruler"
-                label="Profilmélység egysége"
+                label={t("profile.treadUnit")}
                 right={
                   <Segmented
                     value={settings.depthUnit}
@@ -541,8 +560,8 @@ const ProfileScreen = ({ navigation }) => {
       <Modal visible={phoneOpen} transparent animationType="fade" onRequestClose={() => setPhoneOpen(false)}>
         <View style={styles.dialogOverlay}>
           <View style={styles.dialogCard}>
-            <Text style={styles.dialogTitle}>Telefonszám szerkesztése</Text>
-            <TextInput
+            <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.dialogTitle}>{t("profile.editPhone")}</Text>
+            <TextInput maxFontSizeMultiplier={FONT_SCALE_MAX}
               style={styles.dialogInput}
               value={newPhone}
               onChangeText={setNewPhone}
@@ -553,10 +572,10 @@ const ProfileScreen = ({ navigation }) => {
             />
             <View style={styles.dialogBtnRow}>
               <TouchableOpacity style={styles.dialogCancel} onPress={() => setPhoneOpen(false)}>
-                <Text style={styles.dialogCancelText}>Mégse</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.dialogCancelText}>{t("profile.cancel")}</Text>
               </TouchableOpacity>
               <TouchableOpacity style={styles.dialogSave} onPress={savePhone} disabled={savingPhone}>
-                {savingPhone ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.dialogSaveText}>Mentés</Text>}
+                {savingPhone ? <ActivityIndicator color="#fff" size="small" /> : <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.dialogSaveText}>{t("profile.save")}</Text>}
               </TouchableOpacity>
             </View>
           </View>
@@ -567,30 +586,30 @@ const ProfileScreen = ({ navigation }) => {
       <Modal visible={pwOpen} transparent animationType="fade" onRequestClose={() => setPwOpen(false)}>
         <View style={styles.dialogOverlay}>
           <View style={styles.dialogCard}>
-            <Text style={styles.dialogTitle}>Jelszó módosítása</Text>
-            <TextInput
+            <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.dialogTitle}>{t("profile.changePw")}</Text>
+            <TextInput maxFontSizeMultiplier={FONT_SCALE_MAX}
               style={styles.dialogInput}
               value={newPw}
               onChangeText={setNewPw}
-              placeholder="Új jelszó (min. 6 karakter)"
+              placeholder={t("profile.newPw")}
               placeholderTextColor="#94a3b8"
               secureTextEntry
               autoFocus
             />
-            <TextInput
+            <TextInput maxFontSizeMultiplier={FONT_SCALE_MAX}
               style={[styles.dialogInput, { marginTop: 10 }]}
               value={confirmPw}
               onChangeText={setConfirmPw}
-              placeholder="Új jelszó megerősítése"
+              placeholder={t("profile.newPwConfirm")}
               placeholderTextColor="#94a3b8"
               secureTextEntry
             />
             <View style={styles.dialogBtnRow}>
               <TouchableOpacity style={styles.dialogCancel} onPress={() => setPwOpen(false)}>
-                <Text style={styles.dialogCancelText}>Mégse</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.dialogCancelText}>{t("profile.cancel")}</Text>
               </TouchableOpacity>
               <TouchableOpacity style={styles.dialogSave} onPress={savePassword} disabled={savingPw}>
-                {savingPw ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.dialogSaveText}>Mentés</Text>}
+                {savingPw ? <ActivityIndicator color="#fff" size="small" /> : <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.dialogSaveText}>{t("profile.save")}</Text>}
               </TouchableOpacity>
             </View>
           </View>
@@ -740,6 +759,9 @@ const styles = StyleSheet.create({
   // Beállítások alsó lap
   sheetOverlay: { flex: 1, backgroundColor: "rgba(0,8,20,0.6)", justifyContent: "flex-end" },
   sheet: {
+    width: "100%",
+    maxWidth: CONTENT_MAX_WIDTH, // FIX-68: tableten középen, max. 640 pt
+    alignSelf: "center",
     backgroundColor: "#eef2f7",
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,

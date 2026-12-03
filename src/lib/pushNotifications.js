@@ -29,6 +29,7 @@ import * as Device from "expo-device";
 import { Platform } from "react-native";
 import { supabase } from "./supabase";
 import { log } from "./logger";
+import { appLanguage, isMissingLanguageColumn } from "./appLanguage";
 
 // storeClient = Expo Go (a bare/standalone a saját build)
 const isExpoGo = Constants?.executionEnvironment === "storeClient";
@@ -130,22 +131,47 @@ export async function registerPushToken() {
     } = await supabase.auth.getUser();
     if (!user) return null;
 
-    // UNIQUE(token) → onConflict token; a profil-hozzárendelés frissül
-    const { error } = await supabase.from("push_tokens").upsert(
-      {
-        profile_id: user.id,
-        token,
-        platform: Platform.OS,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "token" }
-    );
+    // UNIQUE(token) → onConflict token; a profil-hozzárendelés frissül.
+    // language: az eszközön beállított app-nyelv – a push ezen a nyelven megy.
+    const row = {
+      profile_id: user.id,
+      token,
+      platform: Platform.OS,
+      language: appLanguage(),
+      updated_at: new Date().toISOString(),
+    };
+    let { error } = await supabase.from("push_tokens").upsert(row, { onConflict: "token" });
+    if (isMissingLanguageColumn(error)) {
+      const { language: _lang, ...legacy } = row;
+      ({ error } = await supabase.from("push_tokens").upsert(legacy, { onConflict: "token" }));
+    }
     if (error) log.warn("push_tokens upsert hiba", error);
 
     return token;
   } catch (e) {
     log.warn("registerPushToken hiba", e);
     return null;
+  }
+}
+
+// Nyelvváltáskor: ennek az eszköznek a tokenjén frissül a nyelv, hogy a
+// következő push már az új nyelven érkezzen. Hiba esetén csendben marad.
+export async function syncPushLanguage() {
+  try {
+    if (!Device.isDevice) return;
+    const Notifications = getNotifications();
+    if (!Notifications) return;
+    const projectId =
+      Constants?.expoConfig?.extra?.eas?.projectId ?? Constants?.easConfig?.projectId;
+    const tokenResp = await Notifications.getExpoPushTokenAsync(
+      projectId ? { projectId } : undefined
+    );
+    const token = tokenResp?.data;
+    if (!token) return;
+    const { error } = await supabase.from("push_tokens").update({ language: appLanguage() }).eq("token", token);
+    if (error && !isMissingLanguageColumn(error)) log.warn("push nyelv frissítése sikertelen", error);
+  } catch (e) {
+    log.warn("syncPushLanguage hiba", e);
   }
 }
 

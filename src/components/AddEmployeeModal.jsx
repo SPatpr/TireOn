@@ -1,9 +1,9 @@
 import { Feather, FontAwesome5, Ionicons } from "@expo/vector-icons";
 import * as Clipboard from "expo-clipboard";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
     ActivityIndicator,
-    Alert, // <--- Ez hiányzott
+    Alert,
     KeyboardAvoidingView,
     Modal,
     Platform,
@@ -17,20 +17,33 @@ import {
 
 import { useTranslation } from "react-i18next";
 
-import { inviteEmployee } from "../api/employee";
+import { assignVehicleToEmployee, inviteEmployee, updateEmployee } from "../api/employee";
+import { getVehicles } from "../api/truckAPI";
 import { enumLabel } from "../constans";
 import { assignableRoles } from "../lib/permissions";
 import Dropdown from "./Dropdown";
-import { supabase } from "../lib/supabase"; // <--- Ez hiányzott
+import { supabase } from "../lib/supabase";
+import { isValidEmail, normalizeEmail } from "../lib/email";
 import { friendlyMessage } from "../lib/errorMessages";
+import { CONTENT_MAX_WIDTH } from "../theme/layout";
 
 const AddEmployeeModal = ({ visible, onClose, currentUserRole = null }) => {
-  const { t } = useTranslation();
-  const [formData, setFormData] = useState({
-    fullName: "",
-    email: "",
-    role: "driver",
-  });
+  // lng: a hook nyelve – az enumLabel ezt kapja, így nyelvváltáskor biztosan friss (FIX-67)
+  const { t, i18n } = useTranslation();
+  const lng = i18n?.language;
+  // FIX-47: telefonszám és (sofőrnél) jármű már a meghíváskor megadható
+  const EMPTY = { fullName: "", email: "", role: "driver", phone: "", vehicleId: null };
+  const [formData, setFormData] = useState(EMPTY);
+  const [vehicles, setVehicles] = useState([]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let alive = true;
+    getVehicles()
+      .then((list) => alive && setVehicles(list ?? []))
+      .catch(() => alive && setVehicles([]));
+    return () => { alive = false; };
+  }, [visible]);
 
   // 1. Definiáljuk a hiányzó loading állapotot
   const [loading, setLoading] = useState(false);
@@ -38,8 +51,6 @@ const AddEmployeeModal = ({ visible, onClose, currentUserRole = null }) => {
   const handleInputChange = (field, value) => {
     setFormData({ ...formData, [field]: value });
   };
-
-  const isValidEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
   const handleInvite = async () => {
     if (!formData.fullName || !formData.email) {
@@ -72,24 +83,40 @@ const AddEmployeeModal = ({ visible, onClose, currentUserRole = null }) => {
 
       // A backend (Edge Function) válasza itt jön meg
       const response = await inviteEmployee({
-        email: formData.email,
+        email: normalizeEmail(formData.email),
         fullName: formData.fullName,
         role: formData.role,
         company_id: profile.company_id,
       });
 
-      // A jelszó a vágólapra kerül, hogy elakadt e-mail esetén is átadható
-      // legyen. Régebbi backend-verzió nem küldi vissza → ne dobjon hibát.
-      if (response?.password) {
+      const emailSent = response?.emailSent !== false;
+      // FIX-82: a jelszó CSAK akkor kerül a vágólapra, ha a levél nem ment ki
+      // (különben a meghívott e-mailben már megkapta)
+      if (!emailSent && response?.password) {
         await Clipboard.setStringAsync(String(response.password));
       }
-      const emailSent = response?.emailSent !== false;
-      setFormData({ fullName: "", email: "", role: "driver" });
+
+      // FIX-47: telefonszám és jármű a létrejött fiókhoz. Ha ez elakad, a
+      // meghívó attól még érvényes – külön jelezzük.
+      let extraFailed = false;
+      const newId = response?.user_id;
+      if (newId) {
+        try {
+          if (formData.phone.trim()) await updateEmployee(newId, { phone_number: formData.phone.trim() });
+          if (formData.vehicleId && formData.role === "driver") {
+            await assignVehicleToEmployee(newId, formData.vehicleId);
+          }
+        } catch {
+          extraFailed = true;
+        }
+      }
+
+      const name = formData.fullName;
+      setFormData(EMPTY);
       Alert.alert(
         emailSent ? t("staff.inviteSentTitle") : t("staff.inviteSentTitleNoEmail"),
-        emailSent
-          ? t("staff.inviteSentBody", { name: formData.fullName })
-          : t("staff.inviteSentBodyNoEmail", { name: formData.fullName }),
+        (emailSent ? t("staff.inviteSentBody", { name }) : t("staff.inviteSentBodyNoEmail", { name })) +
+          (extraFailed ? `\n\n${t("staff.inviteExtraFailed")}` : ""),
         [{ text: t("common.ok"), onPress: onClose }],
       );
     } catch (err) {
@@ -144,7 +171,7 @@ const AddEmployeeModal = ({ visible, onClose, currentUserRole = null }) => {
                     // Ugyanezt a szabályt az Edge Function és az adatbázis
                     // is kikényszeríti – ez itt a felhasználóbarát fele.
                     items={assignableRoles(currentUserRole).map((key) => ({
-                      label: enumLabel("user_role", key),
+                      label: enumLabel("user_role", key, lng),
                       value: key,
                     }))}
                   />
@@ -162,6 +189,38 @@ const AddEmployeeModal = ({ visible, onClose, currentUserRole = null }) => {
                   />
                 </View>
               </View>
+
+              <View style={styles.inputGroup}>
+                <Text style={styles.label}>{t("staff.phoneOptional")}</Text>
+                <TextInput
+                  style={styles.input}
+                  placeholder={t("staff.phonePlaceholder")}
+                  keyboardType="phone-pad"
+                  value={formData.phone}
+                  onChangeText={(val) => handleInputChange("phone", val)}
+                />
+              </View>
+
+              {formData.role === "driver" && vehicles.length > 0 && (
+                <View style={styles.inputGroup}>
+                  <Text style={styles.label}>{t("staff.vehicleOptional")}</Text>
+                  <Dropdown
+                    title={t("staff.vehicleOptional")}
+                    placeholder={t("staff.noVehicleChoice")}
+                    selectedValue={formData.vehicleId}
+                    onValueChange={(val) => handleInputChange("vehicleId", val)}
+                    items={[
+                      { label: t("staff.noVehicleChoice"), value: null },
+                      ...vehicles.map((v) => ({
+                        label: [v.plate_number, [v.brand, v.model].filter(Boolean).join(" ")]
+                          .filter(Boolean)
+                          .join(" · "),
+                        value: v.id,
+                      })),
+                    ]}
+                  />
+                </View>
+              )}
 
               <View style={styles.infoBox}>
                 <Ionicons
@@ -204,7 +263,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  modalContainer: { width: "95%", maxHeight: "80%" },
+  modalContainer: { width: "95%", maxWidth: CONTENT_MAX_WIDTH, maxHeight: "80%" },
   modalCard: {
     backgroundColor: "#fff",
     borderRadius: 25,

@@ -9,13 +9,16 @@ import { getDriverDashboard } from "../api/driverAPI";
 import { supabase } from "../lib/supabase";
 import { hapticTap } from "../lib/haptics";
 import { useToast } from "./ToastProvider";
+import VehiclePickerSheet from "./VehiclePickerSheet";
 
 import DriverHomeScreen from "../screens/DriverHomeScreen";
 import EmployeesScreen from "../screens/EmployeesScreen";
 import HomeScreen from "../screens/HomeScreen";
 import ProfileScreen from "../screens/ProfileScreen";
 import TruckScreen from "../screens/TruckScreen";
-import { friendlyMessage } from "../lib/errorMessages";
+import { inspectionParams } from "../lib/driverVehicles";
+import { friendlyMessage, isNetworkError } from "../lib/errorMessages";
+import { getCachedVehicles } from "../lib/vehicleCache";
 import { log } from "../lib/logger";
 
 const Tab = createBottomTabNavigator();
@@ -24,30 +27,28 @@ const Tab = createBottomTabNavigator();
 const InspectionLauncherScreen = () => null;
 
 // Kiemelt közép-FAB, ami a sofőr napi #1 akcióját (mérés) 1 tapra indítja:
-// behúzza a hozzárendelt járművet és a mérés-varázslóba navigál.
+// egy járműnél egyből a mérés-varázsló nyílik, többnél járműválasztó.
 const MeasureFab = () => {
   const { t } = useTranslation();
   const navigation = useNavigation();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  const [choices, setChoices] = useState(null); // több járműnél: miből válasszon
+
+  const open = (vehicle) => {
+    setChoices(null);
+    navigation.navigate("NewInspection", inspectionParams(vehicle));
+  };
 
   const start = async () => {
     if (busy) return;
     hapticTap();
     setBusy(true);
     try {
-      const { vehicle } = await getDriverDashboard();
-      if (!vehicle) { toast.error(t("driverHome.noVehicleForMeasure")); return; }
-      navigation.navigate("NewInspection", {
-        vehicleId: vehicle.id,
-        plateNumber: vehicle.plate_number,
-        vehicleType: vehicle.type,
-        axleCount: vehicle.axle_count,
-      twinWheels: vehicle.twin_wheels ?? false,
-      axleConfig: vehicle.axle_config ?? null,
-        model: [vehicle.brand, vehicle.model].filter(Boolean).join(" ") || null,
-        currentKm: vehicle.current_km ?? null,
-      });
+      const { vehicles } = await getDriverDashboard();
+      if (!vehicles.length) { toast.error(t("driverHome.noVehicleForMeasure")); return; }
+      if (vehicles.length > 1) { setChoices(vehicles); return; }
+      open(vehicles[0]);
     } catch (e) {
       toast.error(friendlyMessage(e, "driver.start"));
     } finally {
@@ -64,12 +65,19 @@ const MeasureFab = () => {
           <MaterialCommunityIcons name="clipboard-list-outline" size={28} color="#04121f" />
         )}
       </TouchableOpacity>
+      <VehiclePickerSheet
+        visible={!!choices}
+        vehicles={choices}
+        onSelect={open}
+        onClose={() => setChoices(null)}
+      />
     </View>
   );
 };
 
 const fabStyles = StyleSheet.create({
-  wrap: { top: -20, justifyContent: "flex-start", alignItems: "center", width: 64 },
+  // flex: 1 – a többi füllel azonos szélességű hely, így a gomb a sáv közepén áll
+  wrap: { flex: 1, top: -20, justifyContent: "flex-start", alignItems: "center" },
   fab: {
     width: 60, height: 60, borderRadius: 30,
     backgroundColor: "#39e6ff",
@@ -93,14 +101,19 @@ const BotNav = () => {
       let active = true;
       (async () => {
         try {
-          const { data: { user } } = await supabase.auth.getUser();
-          if (user) {
+          const { data: { user }, error: userError } = await supabase.auth.getUser();
+          if (userError && isNetworkError(userError)) {
+            // Internet nélküli indítás: jármű-másolat csak a sofőr felületén keletkezik,
+            // tehát akinek van, az sofőr. (A már ismert szerepkört nem bántjuk.)
+            const cached = await getCachedVehicles();
+            if (active && cached.length) setUserRole((prev) => prev ?? "driver");
+          } else if (user) {
             const { data: profile } = await supabase
               .from("profiles")
               .select("role")
               .eq("id", user.id)
               .single();
-            if (active) setUserRole(profile?.role);
+            if (active && profile?.role) setUserRole(profile.role);
           }
         } catch (error) {
           log.error("Navigációs jogosultság hiba", error);
@@ -192,11 +205,15 @@ const BotNav = () => {
         />
       )}
 
-      <Tab.Screen
-        name="My Truck"
-        component={TruckScreen}
-        options={{ tabBarLabel: t("nav.fleet") }}
-      />
+      {/* A Flotta fül a cégvezetésnek való; a sofőr a járműveit a főoldalon
+          látja, a mérést a középső gombbal indítja (user döntése 2026-11-28) */}
+      {!isDriver && (
+        <Tab.Screen
+          name="My Truck"
+          component={TruckScreen}
+          options={{ tabBarLabel: t("nav.fleet") }}
+        />
+      )}
 
       <Tab.Screen
         name="Profile"

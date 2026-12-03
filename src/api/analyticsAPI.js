@@ -11,6 +11,7 @@
 // =============================================================
 
 import { supabase } from "../lib/supabase";
+import { positionLabel } from "../lib/positionLabel";
 
 // Sötét kártya-/jelvényszínek + bright előtér-párok (AnalyticsScreen paletta)
 const BRONZE = "#42290a", BRONZE_BRIGHT = "#ffb648";
@@ -23,13 +24,8 @@ const STATUS_META = {
   critical: { label: "Kritikus", dark: BURGUNDY, bright: BURGUNDY_BRIGHT, icon: "alert-octagon" },
 };
 
-// Pozíció-kód → magyar felirat (a blueprintekével egyező)
-const POSITION_LABELS = {
-  FL: "Bal első", FR: "Jobb első",
-  RL1: "Bal hátsó 1", RL2: "Bal hátsó 2",
-  RR1: "Jobb hátsó 1", RR2: "Jobb hátsó 2",
-};
-const posLabel = (p) => POSITION_LABELS[p] ?? p ?? "—";
+// Pozíció-kód → magyar felirat (a blueprintekével egyező, pótkocsi-kódokkal is – FIX-65)
+const posLabel = positionLabel;
 
 export async function getFleetAnalytics() {
   const { data, error } = await supabase.rpc("get_fleet_analytics");
@@ -50,16 +46,26 @@ export async function getFleetAnalytics() {
     id: String(r.id),
     plate: r.plate ?? "—",
     position: posLabel(r.position),
+    // Nyers értékek a mini kerékjelölőhöz és a szűrőhöz (az RPC már adja)
+    positionCode: r.position ?? null,
+    vehicleType: r.vehicle_type ?? null,
+    urgencyLevel: r.urgency_level ?? null,
     treadMm: r.tread_mm != null ? Number(r.tread_mm) : null,
-    dueInKm: null, // km-alapú becsléshez odométer-idősor kell; egyelőre dátum
+    // KM ALAPÚ (km-órás jármű): method "km", km_left / at_km;
+    // pótkocsi: method "time", days_left. A dátum mindkettőnél becslés.
+    method: r.method ?? "time",
+    dueInKm: r.km_left != null ? Number(r.km_left) : null,
+    atKm: r.at_km != null ? Number(r.at_km) : null,
     dueDate: r.due_date ?? null,
     daysLeft: r.days_left ?? null,
+    isNow: r.urgency_level === "now",
     urgency: r.urgency ?? "good",
   }));
 
   const frequentDamageSpots = (data?.frequent_damage_spots ?? []).map((d, i) => ({
     id: `d${i}`,
     position: posLabel(d.position),
+    positionCode: d.position ?? null,
     count: d.count ?? 0,
   }));
 

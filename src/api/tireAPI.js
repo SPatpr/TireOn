@@ -1,4 +1,5 @@
 import { decode } from "base64-arraybuffer";
+import { parseMeasurement } from "../lib/tireLimits";
 import { supabase } from "../lib/supabase";
 import { log } from "../lib/logger";
 
@@ -20,9 +21,9 @@ export const updateTireData = async (vehicleId, tireId, updateData) => {
       last_inspection_date: new Date().toISOString(),
     };
     if (updateData.pressure !== undefined)
-      row.current_bar = parseFloat(updateData.pressure) || null;
+      row.current_bar = parseMeasurement(updateData.pressure);
     if (updateData.tread !== undefined)
-      row.current_mm = parseFloat(updateData.tread) || null;
+      row.current_mm = parseMeasurement(updateData.tread);
     if (updateData.status !== undefined)
       row.operational_status = updateData.status || null;
 
@@ -36,13 +37,19 @@ export const updateTireData = async (vehicleId, tireId, updateData) => {
           .from("tire-damages")
           .upload(path, decode(updateData.damageBase64), {
             contentType: "image/jpeg",
-            upsert: true,
+            // Nem upsert: a path egyedi, és a bucketre csak INSERT jog van
+            // (az upserthez SELECT + UPDATE is kellene → RLS-hiba)
+            upsert: false,
           });
-        if (upErr) throw upErr;
-        const {
-          data: { publicUrl },
-        } = supabase.storage.from("tire-damages").getPublicUrl(path);
-        row.damage_image_url = publicUrl;
+        if (upErr) {
+          log.warn("Sérülésfotó feltöltése sikertelen", upErr);
+          throw new Error(
+            "A sérülésfotó feltöltése nem sikerült. Próbáld újra, vagy mentsd a sérülést fotó nélkül."
+          );
+        }
+        // A tároló privát (FIX-77): nyilvános link helyett az útvonalat mentjük,
+        // megjelenítéskor getDamagePhotoUrl() ad hozzá időkorlátos linket.
+        row.damage_image_url = path;
       }
     }
 
@@ -84,7 +91,7 @@ export const getTiresByVehicle = async (vehicleId) => {
       .select(
         "id, position, current_bar, current_mm, status, operational_status, " +
         "brand, model, size, serial_number, dot_number, barcode, photo_url, " +
-        "has_damage, damage_image_url, accumulated_mileage"
+        "has_damage, damage_image_url, accumulated_mileage, last_inspection_date"
       )
       .eq("vehicle_id", vehicleId)
       .eq("status", "mounted");
@@ -124,8 +131,8 @@ export const addNewTire = async (vehicleId, tireData) => {
     if (profileError || !profile) throw new Error("Profil nem található!");
     if (!profile.company_id) throw new Error("Nincs cég rendelve ehhez a fiókhoz!");
 
-    const initialMm  = parseFloat(tireData.treadMm)     || null;
-    const initialBar = parseFloat(tireData.pressureBar) || null;
+    const initialMm  = parseMeasurement(tireData.treadMm);
+    const initialBar = parseMeasurement(tireData.pressureBar);
     const hasMeasurement = initialMm != null || initialBar != null;
 
     const row = {
@@ -338,8 +345,8 @@ export const addTireToWarehouse = async (tireData) => {
       dot_number:         tireData.dotNumber    || null,
       serial_number:      tireData.serialNumber || null,
       barcode:            tireData.barcode      || null,
-      current_mm:         parseFloat(tireData.treadMm)     || null,
-      current_bar:        parseFloat(tireData.pressureBar) || null,
+      current_mm:         parseMeasurement(tireData.treadMm),
+      current_bar:        parseMeasurement(tireData.pressureBar),
     };
 
     const { data: savedTire, error: tireError } = await supabase
@@ -515,4 +522,17 @@ export const unmountTireToWarehouse = async (vehicleId, position) => {
     log.error("unmountTireToWarehouse Error", error);
     throw error;
   }
+};
+
+// Sérülésfotó megnyitása (FIX-77): a tároló privát, ezért a mentett útvonalhoz
+// időkorlátos (1 órás) aláírt link kell. Régi, teljes URL-t változatlanul ad vissza.
+export const getDamagePhotoUrl = async (pathOrUrl) => {
+  if (!pathOrUrl) return null;
+  if (/^https?:\/\//.test(pathOrUrl)) return pathOrUrl;
+  const { data, error } = await supabase.storage.from("tire-damages").createSignedUrl(pathOrUrl, 3600);
+  if (error) {
+    log.warn("Sérülésfotó link nem készült el", error);
+    return null;
+  }
+  return data?.signedUrl ?? null;
 };

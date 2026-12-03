@@ -14,6 +14,8 @@ import {
   ACC, getTireDisplayStatus, LINE, LW, SOFT,
   TireCapsule, TireSVG, TireTouchOverlays,
 } from "./blueprintCore";
+import { t as i18nT } from "i18next";
+import { liveLabels } from "../../../lib/positionLabel";
 
 // SVG-koordináták (viewBox 0 0 450 800)
 export const POSITIONS = {
@@ -34,14 +36,8 @@ const CAPSULE_POSITIONS = {
   RR2: { x: 400, y: 629 },
 };
 
-export const LABELS = {
-  FL:  "Bal Első",
-  FR:  "Jobb Első",
-  RL1: "Bal Hátsó 1",
-  RL2: "Bal Hátsó 2",
-  RR1: "Jobb Hátsó 1",
-  RR2: "Jobb Hátsó 2",
-};
+// Feliratok a pillanatnyi nyelven (FIX-67)
+export const LABELS = liveLabels(["FL", "FR", "RL1", "RL2", "RR1", "RR2"]);
 
 // Demo-adat, ha nincs valódi jármű (vehicleId)
 export const DEMO_TIRES = {
@@ -53,7 +49,7 @@ export const DEMO_TIRES = {
   RR2: null, // szándékosan üres – szürke kerék
 };
 
-export const TYPE_LABEL = "Vontató · 4×2";
+export const typeLabel = () => i18nT("tires.typeTruck");
 
 const TruckBlueprint = ({ tires, colorMode, vehicleType, selectedId, onTirePress }) => {
   const [layout, setLayout] = useState({ width: 0, height: 0 });

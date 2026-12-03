@@ -12,6 +12,8 @@ import {
 } from "react-native";
 import { Checkbox, IconButton, Text } from "react-native-paper";
 import { enumLabel } from "../constans";
+import { CONTENT_MAX_WIDTH } from "../theme/layout";
+import { matchesQuery } from "../lib/search";
 
 const STATUS_OPTIONS = [
   { value: "active", color: "#16a34a", bg: "rgba(22,163,74,0.10)", icon: "check-circle-outline" },
@@ -27,8 +29,12 @@ const EditVehicleModal = ({
   onSave,
   onDelete,
   onNavigateToTires,
+  // "Statisztika" gomb – csak ha a szülő átadja (canViewVehicleStats igaz)
+  onNavigateToStats,
 }) => {
-  const { t } = useTranslation();
+  // lng: a hook nyelve – az enumLabel ezt kapja, így nyelvváltáskor biztosan friss (FIX-67)
+  const { t, i18n } = useTranslation();
+  const lng = i18n?.language;
   const [status, setStatus] = useState("active");
   const [selectedDrivers, setSelectedDrivers] = useState([]); // Kiválasztott ID-k
   const [searchQuery, setSearchQuery] = useState(""); // Keresési szöveg
@@ -58,9 +64,7 @@ const EditVehicleModal = ({
   };
 
   // Keresési szűrés (név alapján)
-  const filteredDrivers = drivers.filter((driver) =>
-    driver.full_name?.toLowerCase().includes(searchQuery.toLowerCase()),
-  );
+  const filteredDrivers = drivers.filter((driver) => matchesQuery(searchQuery, [driver.full_name]));
 
   const handleSave = () => {
     if (!vehicle) return;
@@ -94,20 +98,11 @@ const EditVehicleModal = ({
       <View style={styles.overlay}>
         <View style={styles.modalContainer}>
           {/* LEBEGŐ JÁRMŰ IKON */}
-          <View style={styles.avatarOuterWrapper}>
+          <View style={styles.avatarOuterWrapper} pointerEvents="none">
             <View style={styles.avatarCircle}>
               <MaterialCommunityIcons name="truck" size={45} color="white" />
             </View>
           </View>
-
-          {/* BEZÁRÁS GOMB */}
-          <IconButton
-            icon="close"
-            size={24}
-            onPress={onClose}
-            style={styles.closeButton}
-            iconColor="#64748b"
-          />
 
           <ScrollView
             contentContainerStyle={styles.scrollContent}
@@ -124,7 +119,7 @@ const EditVehicleModal = ({
               <View style={styles.infoRow}>
                 <Text style={styles.label}>{t("fleet.typeRow")}</Text>
                 <Text style={styles.value}>
-                  {enumLabel("vehicle_type", vehicle?.type)}
+                  {enumLabel("vehicle_type", vehicle?.type, lng)}
                 </Text>
               </View>
 
@@ -154,7 +149,7 @@ const EditVehicleModal = ({
                           { color: isActive ? opt.color : "#94a3b8" },
                         ]}
                       >
-                        {enumLabel("vehicle_status", opt.value)}
+                        {enumLabel("vehicle_status", opt.value, lng)}
                       </Text>
                     </TouchableOpacity>
                   );
@@ -264,7 +259,7 @@ const EditVehicleModal = ({
 
             {/* NAVIGÁCIÓS GOMB A KEREKEKHEZ */}
             <TouchableOpacity
-              style={styles.tireBtn}
+              style={[styles.tireBtn, onNavigateToStats && { marginBottom: 12 }]}
               activeOpacity={0.8}
               onPress={() => onNavigateToTires(vehicle)}
             >
@@ -278,6 +273,21 @@ const EditVehicleModal = ({
                 color="#0A2342"
               />
             </TouchableOpacity>
+
+            {/* JÁRMŰ STATISZTIKA (jogosultság a szülőben: canViewVehicleStats) */}
+            {!!onNavigateToStats && (
+              <TouchableOpacity
+                style={styles.statsBtn}
+                activeOpacity={0.8}
+                onPress={() => onNavigateToStats(vehicle)}
+                accessibilityRole="button"
+                accessibilityLabel={t("stats.entry")}
+              >
+                <MaterialCommunityIcons name="chart-line" size={24} color="#0A2342" />
+                <Text style={styles.statsBtnText}>{t("stats.entry")}</Text>
+                <MaterialCommunityIcons name="chevron-right" size={24} color="#0A2342" />
+              </TouchableOpacity>
+            )}
 
             {/* MENTÉS GOMB */}
             <TouchableOpacity
@@ -298,6 +308,17 @@ const EditVehicleModal = ({
               <Text style={styles.deleteBtnText}>{t("fleet.deleteVehicle")}</Text>
             </TouchableOpacity>
           </ScrollView>
+
+          {/* Az ikon teljes szélességű sávja és a ScrollView is rátakarhat (a Paper
+              IconButton zIndex-e nem érvényesül): a sáv átengedi az érintést, a
+              gomb pedig a ScrollView UTÁN áll. BEZÁRÁS GOMB */}
+          <IconButton
+            icon="close"
+            size={24}
+            onPress={onClose}
+            style={styles.closeButton}
+            iconColor="#64748b"
+          />
         </View>
       </View>
     </Modal>
@@ -312,6 +333,9 @@ const styles = StyleSheet.create({
     padding: 20,
   },
   modalContainer: {
+    width: "100%",
+    maxWidth: CONTENT_MAX_WIDTH, // FIX-68: tableten középen, max. 640 pt
+    alignSelf: "center",
     backgroundColor: "white",
     borderRadius: 30,
     paddingTop: 40,
@@ -522,6 +546,23 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: "#0A2342",
     fontWeight: "600",
+  },
+  statsBtn: {
+    flexDirection: "row",
+    backgroundColor: "#e2e8f0",
+    width: "100%",
+    padding: 15,
+    borderRadius: 15,
+    alignItems: "center",
+    gap: 12,
+    marginBottom: 20,
+  },
+  statsBtnText: {
+    flex: 1,
+    fontSize: 16,
+    fontWeight: "700",
+    color: "#0A2342",
+    textAlign: "center",
   },
   saveBtn: {
     backgroundColor: "#0A2342",

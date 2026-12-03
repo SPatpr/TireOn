@@ -24,6 +24,7 @@ import {
 import { setVehicleOdometer } from "../api/inspectionAPI";
 import BottomSheet from "./BottomSheet";
 import { friendlyMessage } from "../lib/errorMessages";
+import { formatNumber } from "../lib/format";
 
 const NAVY = "#0A2342";
 const CRIT = "#ef4444";
@@ -56,7 +57,7 @@ const OdometerModal = ({ visible, onClose, vehicleId, plateNumber, currentKm, on
       return null;
     }
     if (prev != null && n <= prev) {
-      setError(t("odometerModal.mustBeGreater", { km: prev.toLocaleString() }));
+      setError(t("odometerModal.mustBeGreater", { km: formatNumber(prev) }));
       return null;
     }
     return n;
@@ -111,7 +112,7 @@ const OdometerModal = ({ visible, onClose, vehicleId, plateNumber, currentKm, on
           {error ? (
             <Text style={styles.errorText}>{error}</Text>
           ) : prev != null ? (
-            <Text style={styles.hint}>{t("odometerModal.current", { km: prev.toLocaleString() })}</Text>
+            <Text style={styles.hint}>{t("odometerModal.current", { km: formatNumber(prev) })}</Text>
           ) : null}
 
           <TouchableOpacity

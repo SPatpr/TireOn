@@ -15,6 +15,7 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useFocusEffect } from "@react-navigation/native";
 import { useCallback, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
   RefreshControl,
@@ -43,27 +44,19 @@ import ReportListItem from "../components/ReportListItem";
 import { useToast } from "../components/ToastProvider";
 import { isManagerLevel } from "../lib/permissions";
 import { friendlyMessage } from "../lib/errorMessages";
+import { formatDateTime } from "../lib/format";
 
 const DARK = "#0A2342";
 const ACCENT = "#39e6ff";
 const RECENT_REPORTS_LIMIT = 5;
 
-const fmtDateTime = (value) => {
-  if (!value) return "—";
-  const d = new Date(value);
-  return Number.isNaN(d.getTime())
-    ? "—"
-    : d.toLocaleString("hu-HU", {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-};
+// Nyelvfüggő dátum (FIX-67) – a közös formázóból
+const fmtDateTime = (value) => formatDateTime(value);
 
 // Ütem-választó chipsor – a kézi készítésnél és az ütemezésnél is ez van
-const CadencePicker = ({ value, onChange, disabled = false }) => (
+const CadencePicker = ({ value, onChange, disabled = false }) => {
+  const { t } = useTranslation();
+  return (
   <View style={styles.chipRow}>
     {REPORT_CADENCES.map((c) => {
       const active = c.key === value;
@@ -75,14 +68,16 @@ const CadencePicker = ({ value, onChange, disabled = false }) => (
           disabled={disabled}
           activeOpacity={0.8}
         >
-          <Text style={[styles.chipText, active && styles.chipTextActive]}>{c.label}</Text>
+          <Text style={[styles.chipText, active && styles.chipTextActive]}>{t(c.label)}</Text>
         </TouchableOpacity>
       );
     })}
   </View>
-);
+  );
+};
 
 const ReportsScreen = ({ navigation }) => {
+  const { t } = useTranslation();
   const toast = useToast();
 
   const [role, setRole] = useState(null);
@@ -109,7 +104,7 @@ const ReportsScreen = ({ navigation }) => {
       const profile = await getProfile();
       setRole(profile?.role ?? null);
       if (!profile || !isManagerLevel(profile.role)) {
-        setError("Ez a felület csak a cégvezetés számára érhető el.");
+        setError(t("reports.managementOnly"));
         return;
       }
 
@@ -131,7 +126,7 @@ const ReportsScreen = ({ navigation }) => {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [t]);
 
   useFocusEffect(
     useCallback(() => {
@@ -143,7 +138,7 @@ const ReportsScreen = ({ navigation }) => {
     setGenerating(true);
     try {
       const id = await generateReport(manualCadence);
-      toast.success("A jelentés elkészült.");
+      toast.success(t("reports.created"));
       const list = await listReports(RECENT_REPORTS_LIMIT);
       setReports(list);
       setReportCount((count) => count + 1);
@@ -159,12 +154,12 @@ const ReportsScreen = ({ navigation }) => {
     const recipients = parseRecipients(recipientsText);
     const bad = recipients.find((r) => !isValidEmail(r));
     if (bad) {
-      toast.error(`Érvénytelen e-mail cím: ${bad}`);
+      toast.error(t("reports.invalidEmail", { email: bad }));
       return;
     }
     if (schedEnabled && recipients.length === 0) {
       // Nem hiba: a jelentés e-mail nélkül is elkészül és látszik az appban.
-      toast.info("Címzett nélkül a jelentés csak az appban jelenik meg.");
+      toast.info(t("reports.noRecipients"));
     }
 
     setSavingSchedule(true);
@@ -176,7 +171,7 @@ const ReportsScreen = ({ navigation }) => {
       });
       setSchedule(saved);
       setRecipientsText((saved?.email_recipients ?? []).join(", "));
-      toast.success("Az ütemezés mentve.");
+      toast.success(t("reports.scheduleSaved"));
     } catch (err) {
       toast.error(friendlyMessage(err, "report.schedule"));
     } finally {
@@ -198,8 +193,8 @@ const ReportsScreen = ({ navigation }) => {
           <MaterialCommunityIcons name="chevron-left" size={32} color="white" />
         </TouchableOpacity>
         <View style={styles.headerText}>
-          <Text style={styles.headerTitle}>Jelentések</Text>
-          <Text style={styles.headerSubtitle}>Flotta- és adatfeltöltési összefoglaló</Text>
+          <Text style={styles.headerTitle}>{t("reports.title")}</Text>
+          <Text style={styles.headerSubtitle}>{t("reports.subtitle")}</Text>
         </View>
         <MaterialCommunityIcons name="file-document-outline" size={22} color={ACCENT} />
       </View>
@@ -211,7 +206,7 @@ const ReportsScreen = ({ navigation }) => {
       ) : error ? (
         <View style={styles.center}>
           <MaterialCommunityIcons name="lock-outline" size={64} color="#ef4444" />
-          <Text style={styles.errorTitle}>Nem elérhető</Text>
+          <Text style={styles.errorTitle}>{t("reports.unavailable")}</Text>
           <Text style={styles.errorText}>{error}</Text>
         </View>
       ) : (
@@ -225,9 +220,9 @@ const ReportsScreen = ({ navigation }) => {
         >
           {/* ── KÉZI KÉSZÍTÉS ── */}
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Jelentés készítése most</Text>
+            <Text style={styles.cardTitle}>{t("reports.createNow")}</Text>
             <Text style={styles.cardSub}>
-              {REPORT_CADENCES.find((c) => c.key === manualCadence)?.desc}
+              {t(REPORT_CADENCES.find((c) => c.key === manualCadence)?.desc ?? "")}
             </Text>
 
             <CadencePicker value={manualCadence} onChange={setManualCadence} />
@@ -243,7 +238,7 @@ const ReportsScreen = ({ navigation }) => {
               ) : (
                 <>
                   <MaterialCommunityIcons name="file-plus-outline" size={18} color="#ffffff" />
-                  <Text style={styles.primaryBtnText}>Elkészítem</Text>
+                  <Text style={styles.primaryBtnText}>{t("reports.create")}</Text>
                 </>
               )}
             </TouchableOpacity>
@@ -254,9 +249,9 @@ const ReportsScreen = ({ navigation }) => {
             <View style={styles.card}>
               <View style={styles.rowBetween}>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.cardTitle}>Automatikus jelentés</Text>
+                  <Text style={styles.cardTitle}>{t("reports.auto")}</Text>
                   <Text style={styles.cardSub}>
-                    A rendszer magától elkészíti és e-mailben kiküldi.
+                    {t("reports.autoDesc")}
                   </Text>
                 </View>
                 <Switch
@@ -275,7 +270,7 @@ const ReportsScreen = ({ navigation }) => {
                   disabled={!schedEnabled}
                 />
 
-                <Text style={styles.inputLabel}>Címzettek (vesszővel elválasztva)</Text>
+                <Text style={styles.inputLabel}>{t("reports.recipients")}</Text>
                 <TextInput
                   style={styles.input}
                   value={recipientsText}
@@ -290,12 +285,12 @@ const ReportsScreen = ({ navigation }) => {
 
                 <Text style={styles.hint}>
                   {schedCadence === "daily"
-                    ? "Minden reggel az előző napról."
+                    ? t("reports.hintDaily")
                     : schedCadence === "weekly"
-                      ? "Minden hétfő reggel az előző hétről."
-                      : "Minden hónap 1-jén az előző hónapról."}
+                      ? t("reports.hintWeekly")
+                      : t("reports.hintMonthly")}
                   {schedule?.last_run_at
-                    ? `  Utolsó futás: ${fmtDateTime(schedule.last_run_at)}`
+                    ? `  ${t("reports.lastRun", { when: fmtDateTime(schedule.last_run_at) })}`
                     : ""}
                 </Text>
               </View>
@@ -312,7 +307,7 @@ const ReportsScreen = ({ navigation }) => {
                 {savingSchedule ? (
                   <ActivityIndicator color={DARK} />
                 ) : (
-                  <Text style={styles.secondaryBtnText}>Ütemezés mentése</Text>
+                  <Text style={styles.secondaryBtnText}>{t("reports.saveSchedule")}</Text>
                 )}
               </TouchableOpacity>
             </View>
@@ -321,7 +316,7 @@ const ReportsScreen = ({ navigation }) => {
           {/* ── ELKÉSZÜLT JELENTÉSEK ── */}
           <View style={styles.sectionHeader}>
             <Text style={[styles.sectionTitle, styles.sectionHeaderTitle]}>
-              Elkészült jelentések
+              {t("reports.doneList")}
             </Text>
             {reportCount > 0 && (
               <TouchableOpacity
@@ -330,7 +325,7 @@ const ReportsScreen = ({ navigation }) => {
                 hitSlop={8}
                 activeOpacity={0.7}
               >
-                <Text style={styles.allReportsBtnText}>Összes jelentés ({reportCount})</Text>
+                <Text style={styles.allReportsBtnText}>{t("reports.allReports", { n: reportCount })}</Text>
                 <MaterialCommunityIcons name="chevron-right" size={16} color={ACCENT} />
               </TouchableOpacity>
             )}
@@ -340,7 +335,7 @@ const ReportsScreen = ({ navigation }) => {
             <View style={styles.emptyCard}>
               <MaterialCommunityIcons name="file-outline" size={36} color="#94a3b8" />
               <Text style={styles.emptyText}>
-                Még nincs elkészült jelentés. Készíts egyet a fenti gombbal.
+                {t("reports.empty")}
               </Text>
             </View>
           ) : (

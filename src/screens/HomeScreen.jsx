@@ -32,6 +32,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { getManagerDashboard } from "../api/companyAPI";
 import { friendlyMessage } from "../lib/errorMessages";
+import { FONT_SCALE_MAX } from "../lib/fontScale";
 
 // A szerver magyar riasztás-címeit i18n-kulcsra képezzük (az API változatlan)
 const ALERT_TITLE_KEYS = {
@@ -39,7 +40,11 @@ const ALERT_TITLE_KEYS = {
   "Kritikus profilmélység": "alerts.criticalTread",
   "Sérült abroncs": "alerts.damaged",
   "Szervizben": "alerts.maintenance",
+  "Kritikus profil és nyomás": "alerts.criticalBoth",
 };
+
+// Ennyi riasztás látszik alapból; a többi az „Összes mutatása” gombbal (FIX-26)
+const ALERTS_VISIBLE = 6;
 
 const NAVY = "#0A2342";
 const RED = "#ef4444";
@@ -71,16 +76,16 @@ const KpiCard = ({ icon, label, active, total, sub, loading, onPress }) => (
   <TouchableOpacity style={styles.kpiCard} activeOpacity={0.85} onPress={onPress}>
     <View style={styles.kpiTop}>
       <MaterialCommunityIcons name={icon} size={18} color={NAVY} />
-      <Text style={styles.kpiLabel} numberOfLines={1}>{label}</Text>
+      <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.kpiLabel} numberOfLines={1}>{label}</Text>
     </View>
     {loading ? (
       <Skeleton width={80} height={30} style={{ marginVertical: 4 }} />
     ) : (
-      <Text style={styles.kpiValue}>
-        {active} <Text style={styles.kpiValueMuted}>/ {total}</Text>
+      <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.kpiValue}>
+        {active} <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.kpiValueMuted}>/ {total}</Text>
       </Text>
     )}
-    <Text style={styles.kpiSub}>{sub}</Text>
+    <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.kpiSub}>{sub}</Text>
   </TouchableOpacity>
 );
 
@@ -90,6 +95,7 @@ const HomeScreen = ({ navigation }) => {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
+  const [showAllAlerts, setShowAllAlerts] = useState(false);
 
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -123,7 +129,9 @@ const HomeScreen = ({ navigation }) => {
     }, [])
   );
 
-  const alerts = data?.alerts ?? [];
+  const allAlerts = data?.alerts ?? [];
+  const alerts = showAllAlerts ? allAlerts : allAlerts.slice(0, ALERTS_VISIBLE);
+  const hiddenAlerts = allAlerts.length - ALERTS_VISIBLE;
 
   // Riasztásra koppintás → az érintett jármű kerekei / a flotta
   const onAlertPress = (a) => {
@@ -136,6 +144,8 @@ const HomeScreen = ({ navigation }) => {
         twinWheels: a.twinWheels ?? false,
         axleConfig: a.axleConfig ?? null,
         model: a.plate,
+        // FIX-24: a riasztott kerék lapja nyíljon meg, kiemelve a rajzon
+        focusPosition: a.position ?? null,
       });
     } else {
       navigation?.navigate("VehiclesManage", { fromAdmin: true });
@@ -157,12 +167,12 @@ const HomeScreen = ({ navigation }) => {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} tintColor="#fff" />}
       >
         {/* FEJLÉC */}
-        <Text style={styles.headerTitle}>{t("managerHome.title")}</Text>
+        <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.headerTitle}>{t("managerHome.title")}</Text>
 
         {error && (
           <TouchableOpacity style={styles.errorBox} onPress={() => load()} activeOpacity={0.8}>
             <MaterialCommunityIcons name="refresh" size={18} color={RED} />
-            <Text style={styles.errorText}>{error} · {t("managerHome.refreshHint")}</Text>
+            <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.errorText}>{error} · {t("managerHome.refreshHint")}</Text>
           </TouchableOpacity>
         )}
 
@@ -190,7 +200,7 @@ const HomeScreen = ({ navigation }) => {
 
         {/* LEGUTÓBBI RIASZTÁSOK */}
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>{t("managerHome.alertsTitle")}</Text>
+          <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.cardTitle}>{t("managerHome.alertsTitle")}</Text>
 
           {loading ? (
             <View style={{ gap: 12, paddingTop: 4 }}>
@@ -201,7 +211,7 @@ const HomeScreen = ({ navigation }) => {
           ) : alerts.length === 0 ? (
             <View style={styles.okRow}>
               <MaterialCommunityIcons name="check-circle" size={22} color={GREEN} />
-              <Text style={styles.okText}>{t("managerHome.allClear")}</Text>
+              <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.okText}>{t("managerHome.allClear")}</Text>
             </View>
           ) : (
             alerts.map((a, i) => (
@@ -216,18 +226,41 @@ const HomeScreen = ({ navigation }) => {
                   size={22}
                   color={a.severity === "warning" ? AMBER : RED}
                 />
-                <Text style={styles.alertText}>
-                  {t(ALERT_TITLE_KEYS[a.title], a.title)} <Text style={styles.alertPlate}>– {a.plate}</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.alertText}>
+                  {t(ALERT_TITLE_KEYS[a.title], a.title)}{" "}
+                  <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.alertPlate}>
+                    – {a.plate}
+                    {a.positionLabel ? ` · ${a.positionLabel}` : ""}
+                  </Text>
                 </Text>
                 <MaterialCommunityIcons name="chevron-right" size={20} color="#cbd5e1" />
               </TouchableOpacity>
             ))
           )}
+          {!loading && hiddenAlerts > 0 && (
+            <TouchableOpacity
+              style={styles.moreBtn}
+              onPress={() => setShowAllAlerts((v) => !v)}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+            >
+              <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.moreText}>
+                {showAllAlerts
+                  ? t("managerHome.alertsLess")
+                  : t("managerHome.alertsAll", { n: allAlerts.length })}
+              </Text>
+              <MaterialCommunityIcons
+                name={showAllAlerts ? "chevron-up" : "chevron-down"}
+                size={18}
+                color={NAVY}
+              />
+            </TouchableOpacity>
+          )}
         </View>
 
         {/* MAI ÖSSZESÍTŐ */}
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>{t("managerHome.todayTitle")}</Text>
+          <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.cardTitle}>{t("managerHome.todayTitle")}</Text>
           <OpRow label={t("managerHome.todayInspections")} value={data?.inspectionsToday} loading={loading} />
           <OpRow label={t("managerHome.mountedTires")} value={data?.tires.mounted} loading={loading} divider />
           <OpRow label={t("managerHome.warehouseStock")} value={data ? `${data.tires.stock} ${t("common.pcs")}` : null} loading={loading} divider />
@@ -240,7 +273,7 @@ const HomeScreen = ({ navigation }) => {
               <View style={styles.quickIcon}>
                 <MaterialCommunityIcons name={q.icon} size={22} color={NAVY} />
               </View>
-              <Text style={styles.quickLabel}>{q.label}</Text>
+              <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.quickLabel}>{q.label}</Text>
             </TouchableOpacity>
           ))}
         </View>
@@ -252,11 +285,11 @@ const HomeScreen = ({ navigation }) => {
 // ── Kulcs–érték sor a "Mai összesítő"-ben ──
 const OpRow = ({ label, value, loading, divider }) => (
   <View style={[styles.opRow, divider && styles.opDivider]}>
-    <Text style={styles.opLabel}>{label}</Text>
+    <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.opLabel}>{label}</Text>
     {loading ? (
       <Skeleton width={40} height={16} />
     ) : (
-      <Text style={styles.opValue}>{value ?? 0}</Text>
+      <Text maxFontSizeMultiplier={FONT_SCALE_MAX} style={styles.opValue}>{value ?? 0}</Text>
     )}
   </View>
 );
@@ -326,6 +359,18 @@ const styles = StyleSheet.create({
   alertDivider: { borderTopWidth: 1, borderTopColor: "#f1f5f9" },
   alertText: { flex: 1, fontSize: 15, color: "#0f172a", fontWeight: "600" },
   alertPlate: { color: "#64748b", fontWeight: "700" },
+  moreBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+    paddingTop: 12,
+    marginTop: 4,
+    borderTopWidth: 1,
+    borderTopColor: "#f1f5f9",
+    minHeight: 44,
+  },
+  moreText: { color: "#0A2342", fontWeight: "700", fontSize: 14 },
   okRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 8 },
   okText: { fontSize: 14.5, color: "#334155", fontWeight: "600" },
 

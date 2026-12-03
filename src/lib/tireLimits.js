@@ -10,6 +10,8 @@
 // felhasználóbarát kliensoldali visszajelzésért felel.
 // =============================================================
 
+import { getTireStatusFromValue } from "../constants/tireConfig";
+
 // Abszolút alapértékek – egyben a raktári bevételezés limitjei.
 export const DEFAULT_TIRE_LIMITS = {
   minBar: 0,
@@ -20,6 +22,16 @@ export const DEFAULT_TIRE_LIMITS = {
 
 // numeric(4,2) felső korlát az adatbázisban → 99.99 fölött a mentés is hibázna
 const DB_NUMERIC_MAX = 99.99;
+
+// Beírt mérőszám → szám. Tizedesvesszőt és -pontot is elfogad; üres vagy nem
+// értelmezhető érték → null. A 0 érvényes mérés (nem üres mező).
+export const parseMeasurement = (raw) => {
+  if (raw === null || raw === undefined) return null;
+  const normalized = String(raw).replace(",", ".").trim();
+  if (normalized === "") return null;
+  const value = Number(normalized);
+  return Number.isFinite(value) ? value : null;
+};
 
 // Egy mező numerikus ellenőrzése; üres mező nem hiba (opcionális).
 const checkRange = (raw, { min, max, unit, label }) => {
@@ -34,6 +46,15 @@ const checkRange = (raw, { min, max, unit, label }) => {
   if (value < min) return `Hiba: A(z) ${label} nem lehet kisebb, mint ${min} ${unit}!`;
   if (value > max) return `Hiba: A(z) ${label} nem haladhatja meg a ${max} ${unit} értéket!`;
   return null;
+};
+
+// Kritikus-e a beírt érték a járműtípus küszöbe szerint?
+// Visszaad: { bar: boolean, mm: boolean, any: boolean }
+export const criticalFlags = ({ bar, mm } = {}, vehicleType = "default") => {
+  const isCritical = (raw, metric) =>
+    getTireStatusFromValue(parseMeasurement(raw), metric, vehicleType) === "critical";
+  const flags = { bar: isCritical(bar, "bar"), mm: isCritical(mm, "mm") };
+  return { ...flags, any: flags.bar || flags.mm };
 };
 
 // Visszaad: { valid: boolean, errors: { pressure?: string, tread?: string } }
