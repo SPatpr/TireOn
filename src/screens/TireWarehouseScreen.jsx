@@ -33,6 +33,7 @@ import { canManageWarehouse } from "../lib/permissions";
 import { friendlyMessage } from "../lib/errorMessages";
 import { log } from "../lib/logger";
 import { matchesQuery } from "../lib/search";
+import { dotCode } from "../lib/dotCode";
 
 const DARK = "#0A2342";
 
@@ -55,9 +56,9 @@ const WarehouseTireCard = ({ tire }) => {
               <Text style={styles.metaBadgeText}>{tire.size}</Text>
             </View>
           ) : null}
-          {tire.dot_number ? (
+          {dotCode(tire.dot_number) ? (
             <View style={styles.metaBadge}>
-              <Text style={styles.metaBadgeText}>DOT {tire.dot_number}</Text>
+              <Text style={styles.metaBadgeText}>DOT {dotCode(tire.dot_number)}</Text>
             </View>
           ) : null}
           {/* Gyári szám (FIX-44): a bevételezésnél ez a kötelező azonosító */}

@@ -15,6 +15,7 @@ import { DEFAULT_TIRE_LIMITS, validateTireValues } from "../lib/tireLimits";
 import BottomSheet from "./BottomSheet";
 import { useTranslation } from "react-i18next";
 import { formatDate, formatNumber } from "../lib/format";
+import { dotCode } from "../lib/dotCode";
 
 const TireStatsModal = ({ visible, onClose, tire, onSave, isSaving, limits = DEFAULT_TIRE_LIMITS, readOnly = false, onRotate = null }) => {
   const { t } = useTranslation();
@@ -81,7 +82,7 @@ const TireStatsModal = ({ visible, onClose, tire, onSave, isSaving, limits = DEF
     [t("tireSheet.infoTire"), [tire?.brand, tire?.model].filter(Boolean).join(" ")],
     [t("tireSheet.infoSize"), tire?.size],
     [t("tireSheet.infoSerial"), tire?.serial],
-    ["DOT", tire?.dot],
+    ["DOT", dotCode(tire?.dot)],
     [t("tireSheet.infoLastInspection"), tire?.lastInspection ? formatDate(tire.lastInspection) : null],
   ].filter(([, v]) => v);
 

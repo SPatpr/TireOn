@@ -35,6 +35,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import Svg, { Circle, G } from "react-native-svg";
 
 import { getFleetAnalytics } from "../api/analyticsAPI";
+import { countLevels, levelOf, MAX_ROWS_PER_LEVEL, REPLACEMENT_LEVELS } from "../lib/replacementLevels";
 import WheelMiniMap from "../components/stats/WheelMiniMap";
 import { formatDate, formatNumber } from "../lib/format";
 import { log } from "../lib/logger";
@@ -91,17 +92,7 @@ const URGENCY = {
   // A design nem tartalmazza, de az RPC visszaadhatja (> 120 nap / sok km)
   planned: { label: "analytics.planned", tone: STATE_COLORS.good, rank: 3 },
 };
-const FILTERS = ["now", "urgent", "soon", "planned"];
 const COLLAPSED_ROWS = 5;
-
-// Régebbi / mock sorok: a szint a meglévő urgency + isNow mezőkből
-const levelOf = (item) => {
-  if (item?.urgencyLevel && URGENCY[item.urgencyLevel]) return item.urgencyLevel;
-  if (item?.isNow) return "now";
-  if (item?.urgency === "critical") return "urgent";
-  if (item?.urgency === "warning") return "soon";
-  return "planned";
-};
 
 // A küszöbök a korábbi healthTone-ból változatlanul (80 / 55)
 const healthTone = (score) => {
@@ -341,11 +332,10 @@ const AnalyticsScreen = ({ navigation }) => {
         .map((x) => x.item),
     [d.upcomingReplacements]
   );
-  const counts = useMemo(() => {
-    const c = { now: 0, urgent: 0, soon: 0, planned: 0 };
-    replacements.forEach((r) => { c[levelOf(r)] += 1; });
-    return c;
-  }, [replacements]);
+  const counts = useMemo(
+    () => countLevels(replacements, d.replacementCounts),
+    [replacements, d.replacementCounts]
+  );
 
   const filtered = filter === "all" ? replacements : replacements.filter((r) => levelOf(r) === filter);
   const canCollapse = filter === "all" && filtered.length > COLLAPSED_ROWS;
@@ -475,7 +465,7 @@ const AnalyticsScreen = ({ navigation }) => {
         {/* ── KÖZELGŐ ABRONCSCSERÉK ── */}
         <CollapsibleCard
           title={t("analytics.upcoming")}
-          count={replacements.length}
+          count={counts.all}
           open={replOpen}
           onToggle={() => setReplOpen((o) => !o)}
           reduceMotion={reduceMotion}
@@ -488,8 +478,8 @@ const AnalyticsScreen = ({ navigation }) => {
           ) : (
             <>
               <View style={styles.chips}>
-                {["all", ...FILTERS].map((f) => {
-                  const n = f === "all" ? replacements.length : counts[f];
+                {["all", ...REPLACEMENT_LEVELS].map((f) => {
+                  const n = counts[f];
                   // A „Tervezhető” chip csak akkor, ha van ilyen tétel
                   if (f === "planned" && n === 0) return null;
                   const selected = filter === f;
@@ -536,7 +526,7 @@ const AnalyticsScreen = ({ navigation }) => {
 
               {/* FIX-54: a kevés mérésű kerekek ne maradjanak ki „némán” */}
               <Text style={[styles.emptyHint, styles.listNote]}>
-                {t("analytics.listNote", { n: replacements.length })}
+                {t("analytics.listNote", { n: MAX_ROWS_PER_LEVEL })}
               </Text>
             </>
           )}

@@ -12,6 +12,7 @@ import {
   View,
 } from "react-native";
 import { CONTENT_MAX_WIDTH } from "../theme/layout";
+import { dotCode } from "../lib/dotCode";
 
 const WarehouseTireModal = ({
   visible,
@@ -44,8 +45,8 @@ const WarehouseTireModal = ({
           <Text style={styles.tireMeta} numberOfLines={1}>
             {metaParts.length ? metaParts.join(" · ") : t("warehouse.noData")}
           </Text>
-          {item.dot_number ? (
-            <Text style={styles.tireDot}>DOT: {item.dot_number}</Text>
+          {dotCode(item.dot_number) ? (
+            <Text style={styles.tireDot}>DOT: {dotCode(item.dot_number)}</Text>
           ) : null}
         </View>
         <MaterialCommunityIcons name="plus-circle" size={26} color="#36e2c6" />

@@ -82,6 +82,7 @@ export async function getFleetAnalytics() {
     statusBreakdown,
     urgentAlerts,
     upcomingReplacements,
+    replacementCounts: data?.replacement_counts ?? null, // teljes darabszám szintenként
     frequentDamageSpots,
     damagedCount: sb.damaged ?? 0,
   };

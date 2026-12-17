@@ -656,7 +656,7 @@
     "all": "All",
     "less": "Show less",
     "showAll": "Show all {{n}}",
-    "listNote": "The list shows the {{n}} most urgent replacements. Only wheels with at least 3 measurements (with odometer readings for vehicles with an odometer) can appear – the others don't have enough data for a prediction yet.",
+    "listNote": "The list shows up to {{n}} replacements per urgency level. Only wheels with at least 3 measurements (with odometer readings for vehicles with an odometer) can appear – the others don't have enough data for a prediction yet.",
     "title": "Statistics"
   },
   "compliance": {

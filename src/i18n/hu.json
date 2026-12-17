@@ -656,7 +656,7 @@
     "all": "Mind",
     "less": "Kevesebb",
     "showAll": "Mind a {{n}} megjelenítése",
-    "listNote": "A lista a legsürgősebb {{n}} cserét mutatja. Csak az a kerék kerülhet bele, amelyről legalább 3 mérés van (km-órás járműnél km-állással) – a többihez még nincs elég adat az előrejelzéshez.",
+    "listNote": "A lista sürgősségi szintenként legfeljebb {{n}} cserét mutat. Csak az a kerék kerülhet bele, amelyről legalább 3 mérés van (km-órás járműnél km-állással) – a többihez még nincs elég adat az előrejelzéshez.",
     "title": "Statisztika"
   },
   "compliance": {
